@@ -18,11 +18,12 @@ function h(){
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys=ON");
   install(db);
-  let latest, verified, blueprintResolver;
+  let latest, verified, blueprintResolver, autoQaReport, requireAutoQaEvidence=false;
   function command(role,userId,action,body={},tenantId="tenant-one",bind=true) {
     const ctx={db,actor:{tenantId,userId,role},now:time,
       fail(code,message,status){throw new ProductionError(code,message,status)},
       resolveRunnerResult(id){ return id === "job-1" ? verified : null; },
+      requireAutoQaEvidence,resolveAutoQaReport(id){return autoQaReport?.runId===id?autoQaReport:null;},
       ...(blueprintResolver ? {resolveBlueprintArtifact:blueprintResolver} : {})};
     const inputs = latest && bind ?
       {projectId:latest.id,revision:latest.revision,versionId:latest.versionId,...body} : body;
@@ -37,6 +38,7 @@ function h(){
   return {
     db,command,setVerified(v){verified=v;},latest(){return latest;},
     setBlueprintResolver(fn){blueprintResolver=fn;},
+    setAutoQa(value){requireAutoQaEvidence=true;autoQaReport=value;},
     start(candidates=demoCandidates()) {
       return command("owner","first-owner","production.intake",{batchId:"batch-1",coderId:"coder",candidates});
     },
@@ -369,4 +371,35 @@ test("reviewed evidence cannot replace a recorded failing automated comparison w
   const reviewed=f.command("reviewer","producer","production.graybox",
     {automatedEvidenceId:registered.version.blueprint.automatedEvidenceId});
   assert.equal(reviewed.project.state,"GRAYBOX_REJECTED");
+});
+
+test("technical capture requires independent review and cannot roll its verified failure into a pass",()=>{
+  const f=h();f.start();
+  const compiled=safeBlueprint(f);
+  f.setBlueprintResolver(()=>compiled);
+  noteBlueprint(f);f.gray({...proofFixture(),artifactSha256:compiled.buildSha256});
+  const ledger=lockBlueprintLedger(f).version.ledger;
+  finishBlueprint(f);
+  const gates=Object.fromEntries(qualityGatesFor(ledger).map(key=>
+    [key,{pass:true,evidenceSha256:sha("test independent gate "+key)}]));
+  const p=f.latest();
+  const binding={tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,projectId:p.id,versionId:p.versionId,
+    artifactId:blueprintId,buildSha256:p.buildSha256,rulesetId};
+  const qa={status:"REWORK_RECOMMENDED",scope:"CHROMIUM_SYNTHETIC_PLAY",
+    adjudication:"INDEPENDENT_REVIEW_REQUIRED",runId:"browser-run",sourceDigest,binding,
+    evidenceSha256:sha("test signed browser manifest"),receiptSha256:sha("test signed browser capture"),
+    failureCodes:["REPLAY_MISMATCH"],metrics:{
+      idleWins:0,firstRewardMs:[58,85,90],skillNetProgress:[5,5,5],randomNetProgress:[1,1,1],
+    }};
+  f.setAutoQa({...qa,binding:{...binding,ownerEpoch:2}});
+  assert.throws(()=>f.quality(scored({gates})),failing("PRODUCTION_AUTOQA_REQUIRED"));
+  const fields={assessment:scored({gates}),rulesetId,buildSha256:p.buildSha256,autoQaRunId:qa.runId};
+  assert.throws(()=>evaluate(f,fields),failing("PRODUCTION_AUTOQA_MISMATCH"));
+  f.setAutoQa(qa);
+  const reviewed=evaluate(f,fields);
+  assert.equal(reviewed.project.state,"REWORK_REQUIRED");
+  assert.deepEqual(reviewed.version.quality.assessment.metrics.skillNetProgress,[5,5,5]);
+  assert.equal(reviewed.version.quality.assessment.metrics.firstRewardSeconds,0.09);
+  assert.ok(reviewed.version.quality.assessment.failures.includes("browser_replay_mismatch"));
+  assert.equal(reviewed.version.quality.autoQa.runId,qa.runId);
 });

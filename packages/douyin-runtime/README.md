@@ -22,3 +22,13 @@ Canvas 画出两个 A/B 局势；触摸按钮选同一路径时可复现 H5 的�
 交付前需要开发者在抖音 IDE 导入具备授权的项目、检查画面和触点，分别在两端设备上玩完 A/B，并留存该抖音构建的启动、后台切换和规则对照记录。本包未接广告、支付或开放平台请求，不会制造成功回执，也不自动预览、上传、提审、发布。
 
 官方依据：[原生小游戏开发指南](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/dev-guide/bytedance-mini-game)、[Canvas](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/drawing/picture/tt-create-canvas)、[触摸结束](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/foundation/system/click-event/tt-on-touch-end)、[后台生命周期](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/foundation/system/lifecycle/tt-on-hide)、[IDE 与真机流程](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/guide/minigame/develop/)。
+
+## 可选原生平台能力
+
+默认包不启用存档、广告或埋点。已授权测试构建可传入：
+
+```bash
+npm run build:douyin -- --out build/switchlane-test --platform-config /path/to/reviewed-options.json
+```
+
+配置只接受 `enableStorage`、`enableTelemetry`（布尔值）和 `adUnitId`（已授权公开广告位标识，不是密钥）。启用广告或埋点时需要启用存档。只在结算页点击才发起激励广告；完成后发放本地提示，不影响分数。授权宿主必须在用户同意后令 `GameGlobal.gfTelemetryConsent()` 返回 `true`，撤销后立即返回 `false`；未提供时不发送埋点。AppID 在授权开发者工具里选择，包不携带密钥。Canvas 模拟测试不等同抖音客户端真机验收。

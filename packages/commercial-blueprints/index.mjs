@@ -1,5 +1,6 @@
 import {createPublicKey,randomUUID} from 'node:crypto';
-import {BLUEPRINT_RULESET_ID,validateBlueprint,compileBlueprint,verifyArtifact,simulateBlueprint} from '../blueprint-engine/index.mjs';
+import * as engine from '../blueprint-engine/index.mjs';
+const {BLUEPRINT_RULESET_ID,validateBlueprint,compileBlueprint,verifyArtifact,simulateBlueprint,legalBlueprintActions}=engine;
 import {hash,keySafe,digestSafe} from '../commercial-platform/index.mjs';
 
 const compilerId='declarative-blueprint-h5-v1';
@@ -131,8 +132,15 @@ export function handle(ctx,action,b){
   if(!['GRAYBOX_PENDING','LEDGER_PENDING','BUILD_PENDING'].includes(p.state))ctx.fail('INVALID_STATE','当前项目不能登记新蓝图制品',409);
   if(!ctx.blueprintSigningKey)ctx.fail('BLUEPRINT_DISABLED','未配置构建签名密钥',409);
   if(ctx.db.prepare('SELECT 1 FROM comm_blueprints WHERE project=? AND version=? AND owner_epoch=?').get(p.id,p.versionId,p.ownerEpoch))ctx.fail('ARTIFACT_IMMUTABLE','本版本已有已锁定制品；改动需要新版本',409);
-  if((b.blueprint===undefined)===(b.gatewayJobId===undefined))ctx.fail('BAD_INPUT','只能选择原始蓝图或已完成的网关作业之一',422);
-  let provided=b.blueprint, sourceGateway=null;
+  const sources=[b.blueprint,b.gatewayJobId,b.contentPlanId].filter(x=>x!==undefined);
+  if(sources.length!==1||(b.contentPlanId===undefined)!==(b.levelId===undefined))ctx.fail('BAD_INPUT','只能选原始蓝图、完整制作方案关卡或已完成的网关作业之一',422);
+  let provided=b.blueprint, sourceGateway=null,sourceContent=null;
+  if(b.contentPlanId!==undefined){
+    const planned=ctx.resolveContentInput?.({projectId:p.id,versionId:p.versionId,contentPlanId:b.contentPlanId,levelId:b.levelId});
+    if(!planned?.blueprint)ctx.fail('CONTENT_PLAN_UNVERIFIED','制作方案未绑定当前项目关卡和版本',409);
+    provided=planned.blueprint;sourceGateway=planned.sourceGateway;
+    sourceContent={planId:planned.planId,planSha256:planned.planSha256,levelId:planned.levelId,proposalSha256:planned.proposalSha256};
+  }
   if(b.gatewayJobId!==undefined){
     const j=keySafe(b.gatewayJobId)?ctx.db.prepare("SELECT * FROM comm_gateway_jobs WHERE id=? AND tenant=? AND state='SUCCEEDED' AND purpose='CONCEPT'").get(b.gatewayJobId,p.tenantId):null;
     if(!j||!j.result||hash(j.result)!==j.result_sha)ctx.fail('GATEWAY_RESULT_UNVERIFIED','网关作业未成功或结果摘要不匹配',409);
@@ -143,19 +151,28 @@ export function handle(ctx,action,b){
   let pack;try{pack=compileBlueprint(bp,{signingKey:ctx.blueprintSigningKey});}catch(e){ctx.fail('BLUEPRINT_COMPILER_FAILED','编译器无法生成确定性制品',409);}
   const verification=ctx.blueprintVerificationKey??createPublicKey(ctx.blueprintSigningKey);
   if(!pack||!digestSafe(pack.manifest?.buildSha256)||pack.manifest.blueprintSha256!==facts.sourceDigest||!verifyArtifact(pack,{verificationKey:verification}))ctx.fail('BLUEPRINT_COMPILER_FAILED','制品签名校验失败',409);
-  const max=bp.rules.turns??bp.rules.rounds,replayAction=bp.family==='dodge-collect'?'stay':'direct';
+  const max=64;
   const input=[];
   let replayA=simulateBlueprint(bp,{seed:bp.seed,inputs:input});
-  while(!replayA.completed&&input.length<max){input.push(replayAction);replayA=simulateBlueprint(bp,{seed:bp.seed,inputs:input});}
+  while(!replayA.completed&&input.length<max){const next=legalBlueprintActions(bp,replayA)[0];if(!next)break;input.push(next);replayA=simulateBlueprint(bp,{seed:bp.seed,inputs:input});}
   const replayB=simulateBlueprint(bp,{seed:bp.seed,inputs:input});
   if(!equal(replayA,replayB))ctx.fail('BLUEPRINT_COMPILER_FAILED','固定种子的重放结果不一致',409);
   const files=Object.fromEntries(Object.entries(pack.files).map(([k,v])=>[k,Buffer.from(v).toString('base64')]));
   const ev={compilerId,sourceDigest:facts.sourceDigest,rulesetId:facts.rulesetId,buildSha256:pack.manifest.buildSha256,
     automatedChecks:{schemaValidated:true,artifactSignatureVerified:true,deterministicReplay:true},
-    replaySha256:stable(replayA),proof:scopedProbe(bp,pack.manifest.buildSha256),sourceGateway,scope:'INTERNAL_H5_BUILD_ONLY'};
+    replaySha256:stable(replayA),proof:(['route-choice','dodge-collect'].includes(bp.family)?scopedProbe(bp,pack.manifest.buildSha256):engine.deriveBlueprintProbe?.(bp,pack.manifest.buildSha256)??null),sourceGateway,sourceContent,scope:'INTERNAL_H5_BUILD_ONLY'};
   const envelope=canon({format:'game-factory-signed-h5-package-v1',manifest:pack.manifest,signature:pack.signature,files});
   if(Buffer.byteLength(envelope)>2*1024*1024)ctx.fail('BLUEPRINT_COMPILER_FAILED','制品超过可交付大小限制',409);
   const id=randomUUID();
   ctx.db.prepare('INSERT INTO comm_blueprints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,p.tenantId,p.id,p.versionId,p.ownerEpoch,facts.sourceDigest,pack.manifest.buildSha256,hash(envelope),canon(bp),canon(pack.manifest),canon(pack.signature),canon(files),canon(ev),ctx.actor.userId,ctx.now);
   return {artifact:publicRow(record(ctx,p,id))};
+}
+
+/** Internal QA bridge; never served to an unauthenticated preview recipient. */
+export function verifiedBlueprintSource(ctx,request) {
+  const v=verifiedArtifact(ctx,request);
+  if(!v||v.buildSha256!==request.buildSha256||v.rulesetId!==request.rulesetId)return null;
+  const row=ctx.db.prepare('SELECT blueprint FROM comm_blueprints WHERE id=? AND tenant=?').get(v.artifactId,ctx.actor.tenantId);
+  if(!row)return null;
+  return {artifact:v,blueprint:JSON.parse(row.blueprint)};
 }

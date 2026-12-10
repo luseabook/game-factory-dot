@@ -130,3 +130,33 @@ test('actual standalone game.js bundle runs in native-shaped host globals withou
   await assert.rejects(buildDouyin({outDir:dir}),/empty/);
   await assert.rejects(buildDouyin({outDir:dir,appid:'unapproved'}),/output directory only/);
 });
+
+test('optional standalone bundle persists wins and only awards a hint from a completed ad after an explicit touch',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'switchlane-platform-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  await assert.rejects(buildDouyin({outDir:dir,platformOptions:{enableTelemetry:true}}),/platform settings/);
+  await buildDouyin({outDir:dir,platformOptions:{enableStorage:true,enableTelemetry:true,adUnitId:'fixture-ad'}});
+  const source=await readFile(join(dir,'game.js'),'utf8');
+  const mock=nativeMock(), storage=new Map(), sent=[];
+  let close,adCalls=0,allowed=false;
+  Object.assign(mock.tt,{
+    getStorageSync:key=>storage.get(key),setStorageSync:(key,value)=>storage.set(key,value),
+    reportAnalytics:(...args)=>sent.push(args),
+    createRewardedVideoAd(){
+      return {show(){adCalls++;},onClose:fn=>{close=fn;},offClose(){},onError(){},offError(){}};
+    }
+  });
+  runInNewContext(source,{setTimeout,clearTimeout,GameGlobal:{tt:mock.tt,requestAnimationFrame:mock.raf,cancelAnimationFrame:mock.cancelRaf,gfTelemetryConsent:()=>allowed}});
+  mock.press('start');mock.press('direct');mock.advance(2000);
+  assert.equal(adCalls,0);assert.equal(sent.length,0);
+  assert.ok(mock.labels.includes('看广告获提示'));
+  mock.press('bank');assert.equal(adCalls,1);close({isEnded:false});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(mock.labels.includes('提示：这条线可直行'),false);
+  mock.press('bank');assert.equal(adCalls,2);close({isEnded:true});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(mock.labels.includes('提示：这条线可直行'));
+  allowed=true;mock.press('direct');mock.press('direct');mock.advance(2000);
+  assert.equal(sent.length,1);
+  assert.ok([...storage.values()].some(v=>JSON.parse(JSON.parse(v).payload).game.data?.wins.includes('A')));
+});

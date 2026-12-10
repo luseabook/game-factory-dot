@@ -45,7 +45,12 @@ test('non-demo proposal to signed playable build, contextual probe, independent 
   const bind=()=>({projectId:project.id,versionId:project.versionId,revision:project.revision});
   const bp={...blueprintExamples['route-choice'],id:'night-parcels',title:'夜间投递线',seed:197};
   await post('author','blueprint.register',{...bind(),blueprint:{...bp,script:'not data'}},422,'BLUEPRINT_INVALID');
-  const {artifact}=await post('author','blueprint.register',{...bind(),blueprint:bp});
+  const {plan}=await post('author','content.register',{...bind(),plan:{schemaVersion:1,candidateId:project.candidateId,title:bp.title,
+    family:bp.family,objective:'控制能量，将包裹送达接收站',decisionHypothesis:'路线判断能影响投递成功率',
+    levels:[{levelId:'night-route',objective:'选取不碰障碍物的路线',blueprint:bp}]}});
+  await post('other','content.get',{projectId:project.id,planId:plan.id},404);
+  const {artifact}=await post('author','blueprint.register',{...bind(),contentPlanId:plan.id,levelId:'night-route'});
+  assert.equal(artifact.provenance.sourceContent.planId,plan.id);
   assert.equal(artifact.manifest.title,bp.title);assert.ok(!Object.hasOwn(artifact,'files'));
   await post('other','blueprint.get',{projectId:project.id,artifactId:artifact.id},404,'NOT_FOUND');
   const linked=await post('author','production.register_blueprint',{...bind(),artifactId:artifact.id});

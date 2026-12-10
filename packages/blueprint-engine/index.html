@@ -20,6 +20,7 @@
       <div class="machine-top"><span id="round"></span><span id="resources"></span></div>
       <canvas id="board" width="600" height="335" role="img" aria-label="游戏图示"></canvas>
       <p id="round-description"></p>
+      <details id="board-coordinate-detail" hidden><summary>棋盘坐标说明</summary><p id="game-readout"></p></details>
       <button id="start" type="button" data-testid="blueprint-start">开始试玩</button>
       <div class="targets" id="options" aria-label="本轮动作" hidden></div>
       <section id="result" data-testid="blueprint-result" role="status" hidden>
@@ -27,6 +28,12 @@
       </section>
     </section>
     <footer><span>固定种子 <span id="seed"></span></span><span id="ruleset"></span></footer>
+    <form class="seed-control" id="seed-form">
+      <label for="seed-input">试玩种子</label>
+      <input id="seed-input" type="text" inputmode="numeric" pattern="[0-9]{1,10}" maxlength="10" required>
+      <button type="submit">应用并重新开始</button>
+      <output id="seed-status" aria-live="polite"></output>
+    </form>
   </main>
 </body>
 </html>

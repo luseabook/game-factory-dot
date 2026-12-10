@@ -91,6 +91,7 @@ function readProject(row, effectiveVersion) {
     id: row.id, title: row.title, candidateId: row.candidate_id, tenantId: row.tenant_id,
     ownerEpoch: row.owner_epoch, revision: row.revision, state: row.state, versionId: v.id,
     buildSha256: v.build?.buildSha256 ?? null, rulesetId: v.ledger?.rulesetId ?? null,
+    artifactId: v.build?.artifactId ?? null,
     qualityStatus: v.quality?.verdict ?? null, qualityTotal: v.quality?.assessment.total ?? null,
     qualityScope: v.ledger?.qualityScope ?? (v.ledger ? "COMMERCIAL_REVIEW" : null),
     qualityId: v.quality?.id ?? null, decision: v.decision?.decision ?? null,
@@ -102,6 +103,17 @@ function readProject(row, effectiveVersion) {
 export function lookupProject(db, projectId) {
   const r = db.prepare("SELECT * FROM gf_prod_projects WHERE id=?").get(projectId);
   return r ? readProject(r, versionRow(db, r.version_id)) : null;
+}
+
+/** Trusted root may resolve a QA plan only from the pre-registered, current ledger. */
+export function lookupAutoQaLedger(db,projectId) {
+  const row=db.prepare("SELECT * FROM gf_prod_projects WHERE id=? AND state='QUALITY_PENDING'").get(projectId);
+  if(!row)return null;
+  const version=readVersion(versionRow(db,row.version_id));
+  if(!version.build?.artifactId||!version.ledger?.sourceDigest)return null;
+  return {tenantId:row.tenant_id,ownerEpoch:row.owner_epoch,projectId:row.id,versionId:row.version_id,
+    artifactId:version.build.artifactId,buildSha256:version.build.buildSha256,rulesetId:version.ledger.rulesetId,
+    sourceDigest:version.ledger.sourceDigest,seeds:version.ledger.seeds.map(({seed})=>seed)};
 }
 
 function newPayload(reworkCause = null, changeNote = null) {
@@ -191,6 +203,31 @@ function readBlueprint(ctx,v,row,version,artifactId) {
     evidenceSha256:v.evidenceSha256,compilerId:v.compilerId,signatureKeyId:v.signatureKeyId,
     automatedChecks:{schemaValidated:true,artifactSignatureVerified:true,deterministicReplay:true},
     kind:"SAFE_BLUEPRINT_COMPILE",verificationScope:"COMPILER_AND_ARTIFACT_ONLY"};
+}
+function readAutoQa(ctx,row,version,v,b) {
+  if (b.autoQaRunId===undefined) {
+    if (ctx.requireAutoQaEvidence===true && v.blueprint && b.assessment?.kind==="SCORED") {
+      ctx.fail("PRODUCTION_AUTOQA_REQUIRED","该蓝图完整终评需要同包 Chromium 采证",409);
+    }
+    return null;
+  }
+  validation(ctx,isId(b.autoQaRunId),"需要有效的同包 QA 作业 ID");
+  const qa=typeof ctx.resolveAutoQaReport==="function"?ctx.resolveAutoQaReport(b.autoQaRunId):null;
+  const bind=qa?.binding;
+  if (!qa||qa.runId!==b.autoQaRunId||qa.scope!=="CHROMIUM_SYNTHETIC_PLAY"||
+    qa.adjudication!=="INDEPENDENT_REVIEW_REQUIRED"||!isHash(qa.evidenceSha256)||!isHash(qa.receiptSha256)||
+    bind?.projectId!==row.id||bind.tenantId!==row.tenant_id||bind.ownerEpoch!==row.owner_epoch||
+    bind.versionId!==version.id||bind.buildSha256!==v.build.buildSha256||bind.rulesetId!==v.ledger.rulesetId||
+    bind.artifactId!==v.build.artifactId||qa.sourceDigest!==v.ledger.sourceDigest) {
+    ctx.fail("PRODUCTION_AUTOQA_MISMATCH","未找到当前权属、版本、制品及规则绑定的可信采证",409);
+  }
+  const scored=b.assessment?.kind==="SCORED";
+  if (scored && (!["PASS_FOR_REVIEW","REWORK_RECOMMENDED"].includes(qa.status)||!qa.metrics||
+      !Array.isArray(qa.metrics.firstRewardMs)||qa.metrics.firstRewardMs.length!==3||
+      qa.metrics.firstRewardMs.some(t=>!Number.isSafeInteger(t)||t<0))) {
+    ctx.fail("PRODUCTION_AUTOQA_INCOMPLETE","采证故障或没有实际首奖时不能填完整终评；先重采或记录可复核失败",409);
+  }
+  return qa;
 }
 function write(ctx, previous, version, payload, state, event, data) {
   const {row,when} = previous;
@@ -401,15 +438,30 @@ export function handle(ctx, action, b = {}) {
     if (b.buildSha256!==v.build.buildSha256 || b.rulesetId!==v.ledger.rulesetId) {
       ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","签发对象不是同一版本构建和规则",409);
     }
-    const assessment = readQuality(b.assessment,v.ledger,ctx.fail);
+    const qa=readAutoQa(ctx,row,version,v,b);
+    let source=b.assessment;
+    if(qa&&source?.kind==="SCORED"){
+      // Automatic metrics come only from the signed browser capture.
+      // Independent human scoring and nontechnical gate evidence still must be supplied.
+      source={...source,metrics:{...source.metrics,
+        idleWins:qa.metrics.idleWins,firstRewardSeconds:Math.max(...qa.metrics.firstRewardMs)/1000,
+        skillNetProgress:qa.metrics.skillNetProgress,randomNetProgress:qa.metrics.randomNetProgress}};
+    }
+    const assessment = readQuality(source,v.ledger,ctx.fail);
+    if(qa?.status==="REWORK_RECOMMENDED"&&assessment.kind==="SCORED"){
+      assessment.failures=[...new Set([...assessment.failures,
+        ...qa.failureCodes.map(code=>"browser_"+code.toLowerCase())])];
+      assessment.pass=false;
+    }
+    const autoQa=qa?{runId:qa.runId,status:qa.status,evidenceSha256:qa.evidenceSha256,receiptSha256:qa.receiptSha256}:null;
     const verdict = assessment.kind==="INFRA_FAILURE" ? "RETRY_INFRA" :
       assessment.pass ? "PASS" : version.completed_reworks>=2 ? "KILL_QUALITY" : "REWORK";
     const id=record("QUALITY",assessment.evidenceSha256,
       {assessment,verdict,versionId:version.id,buildSha256:b.buildSha256,rulesetId:b.rulesetId,
-        compilerEvidenceId:v.build.compilerEvidenceId ?? null,
+        compilerEvidenceId:v.build.compilerEvidenceId ?? null,autoQa,
         completedReworks:version.completed_reworks});
     v.quality={id,verdict,assessment,by:ctx.actor.userId,buildSha256:b.buildSha256,rulesetId:b.rulesetId,
-      compilerEvidenceId:v.build.compilerEvidenceId ?? null};
+      compilerEvidenceId:v.build.compilerEvidenceId ?? null,autoQa};
     if (verdict==="RETRY_INFRA") v.infraFailures++;
     const next={
       RETRY_INFRA:v.infraFailures>=3?"NEEDS_ATTENTION":"QUALITY_PENDING",

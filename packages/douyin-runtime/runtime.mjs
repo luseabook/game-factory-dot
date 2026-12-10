@@ -64,7 +64,7 @@ function trackAt(trace, fraction) {
 }
 
 export function createDouyinGame(platform, {
-  raf, cancelRaf=()=>{}, now=()=>Date.now(), seed=DEFAULT_SEED,
+  raf, cancelRaf=()=>{}, now=()=>Date.now(), seed=DEFAULT_SEED, services=null,
 } = {}) {
   validateSeed(seed);
   if (!platform || !['createCanvas','onTouchStart','onTouchEnd','onHide','onShow'].every(k=>typeof platform[k]==='function')
@@ -77,6 +77,53 @@ export function createDouyinGame(platform, {
   let phase='ready', scenario='A', chosen=null, latest=null, boardLayout=getLayout('A',seed);
   let touch=null, elapsed=0, lastFrame=null;
   const wins=new Set();
+  let pendingReward=false,hint='',hintStatus='',sequence=0;
+  const safe=fn=>{try{return fn();}catch{return undefined;}};
+  const capabilities=()=>safe(()=>services?.capabilities())??{};
+  const eventId=()=>['switchlane',Date.now(),Math.random().toString(36).slice(2),++sequence].join('-');
+  const saveData=data=>({
+    wins:['A','B'].filter(x=>Array.isArray(data?.wins)&&data.wins.includes(x)),
+    hintCredits:Number.isSafeInteger(data?.hintCredits)?Math.max(0,Math.min(99,data.hintCredits)):0
+  });
+  const stored=()=>services.save.read();
+  if(capabilities().storage)for(const x of saveData(safe(stored)?.data).wins)wins.add(x);
+  function finishNative(){
+    if(capabilities().storage)safe(()=>{
+      const old=stored(),next=saveData(old.data);
+      services.save.write({expectedRevision:old.revision,version:old.version,data:{...next,wins:['A','B'].filter(x=>wins.has(x)||next.wins.includes(x))}});
+    });
+    if(capabilities().telemetry)safe(()=>{
+      services.telemetry.enqueue({name:'game_result',eventId:eventId(),fields:{scenario,won:latest.won,score:latest.score}});
+      Promise.resolve(services.telemetry.flush()).catch(()=>{});
+    });
+  }
+  function giveHint(){
+    const old=stored(),data=saveData(old.data);
+    if(data.hintCredits<1)return false;
+    const informative=['direct','bank'].find(action=>simulate({scenario,seed,action}).won);
+    if(!informative)return false;
+    services.save.write({expectedRevision:old.revision,version:old.version,data:{...data,hintCredits:data.hintCredits-1}});
+    hint=informative==='direct'?'提示：这条线可直行':'提示：利用上方反射轨';
+    return true;
+  }
+  async function rewardHint(){
+    if(pendingReward||!capabilities().rewardedAds||phase!=='result')return;
+    const current=latest;
+    if(safe(giveHint)){draw();return;}
+    pendingReward=true;hintStatus='等待广告…';draw();
+    try{
+      const recover=services.ads.inspect().find(r=>r.status==='EARNED'&&r.placement==='hint');
+      const receipt=recover??await services.ads.watch({placement:'hint',attemptId:eventId(),userInitiated:true});
+      if(receipt.status==='EARNED'&&!disposed){
+        const old=stored();
+        services.ads.claim({receiptId:receipt.receiptId,expectedRevision:old.revision,apply:(raw)=>{
+          const data=saveData(raw);return {...data,hintCredits:Math.min(99,data.hintCredits+1)};
+        }});
+        if(latest===current&&phase==='result'&&giveHint())hintStatus='';
+      }else if(latest===current)hintStatus='未获得提示奖励';
+    }catch{if(latest===current)hintStatus='暂不可用';}
+    finally{pendingReward=false;draw();}
+  }
   const bindings=[];
 
   function listen(event, callback) {
@@ -165,10 +212,13 @@ export function createDouyinGame(platform, {
     text(`电量 ${Math.floor(charge+0.001)} / ${boardLayout.charge}`,x,y+u(379),13,palette.muted);
     box(rect(x,y+u(386),width,u(6)),palette.line);
     box(rect(x,y+u(386),width*charge/boardLayout.charge,u(6)),palette.good);
-    text(phase==='select'?'选择直行，或利用上方反射轨':descriptions[scenario],x,y+u(414),14);
+    text(hint||(phase==='select'?'选择直行，或利用上方反射轨':descriptions[scenario]),x,y+u(414),14);
     if (phase==='select' || phase==='travel') {
       button(dims.left,'直行',{active:phase==='travel'&&chosen==='direct',disabled:phase==='travel'});
       button(dims.right,'借墙',{active:phase==='travel'&&chosen==='bank',disabled:phase==='travel'});
+    } else if(phase==='result'&&capabilities().rewardedAds){
+      button(dims.left,'再试一条',{primary:true});
+      button(dims.right,hintStatus|| (saveData(safe(stored)?.data).hintCredits?'使用提示':'看广告获提示'),{disabled:pendingReward});
     } else button(dims.wide,phase==='result'?'再试一条':'开始试玩',{primary:true});
     if (phase==='result') {
       text(outcomeCopy[latest.reason],x,y+u(504),19,latest.won?palette.good:palette.warn);
@@ -185,7 +235,7 @@ export function createDouyinGame(platform, {
     lastFrame=time;
     if (elapsed>=motionTime()) {
       if (latest.won) wins.add(scenario);
-      phase='result'; lastFrame=null; draw(); return;
+      phase='result'; lastFrame=null; finishNative(); draw(); return;
     }
     draw(); scheduleFrame();
   }
@@ -199,6 +249,7 @@ export function createDouyinGame(platform, {
     elapsed=0; lastFrame=null; draw(); scheduleFrame();
   }
   function begin(which=scenario) {
+    hint='';hintStatus='';
     scenario=which; chosen=null; latest=null; elapsed=0; phase='ready';
     boardLayout=getLayout(scenario,seed); draw();
   }
@@ -209,6 +260,9 @@ export function createDouyinGame(platform, {
     if (phase==='select') {
       if (contains(dims.left,x,y)) return 'direct';
       if (contains(dims.right,x,y)) return 'bank';
+    } else if(phase==='result'&&capabilities().rewardedAds){
+      if(contains(dims.left,x,y))return 'reset';
+      if(!pendingReward&&contains(dims.right,x,y))return 'reward';
     } else if (contains(dims.wide,x,y)) return phase==='ready'?'start':'reset';
     return null;
   }
@@ -248,7 +302,8 @@ export function createDouyinGame(platform, {
     if (!target || target!==first.target) return;
     if (target==='A'||target==='B') begin(target);
     else if (target==='start') { phase='select'; draw(); }
-    else if (target==='reset') { begin(); phase='select'; draw(); }
+    else if (target==='reset') { const revealed=hint;begin();hint=revealed;phase='select';draw(); }
+    else if (target==='reward') { void rewardHint(); }
     else decide(target);
   });
   listen('TouchCancel',()=>{touch=null;});
@@ -261,6 +316,6 @@ export function createDouyinGame(platform, {
   });
   return {
     snapshot:()=>({phase,scenario,seed,action:chosen,outcome:latest,visible}),
-    dispose:()=>{disposed=true;touch=null;stopFrame();for (const unbind of bindings) unbind();},
+    dispose:()=>{disposed=true;touch=null;stopFrame();for (const unbind of bindings) unbind();safe(()=>services?.dispose());},
   };
 }

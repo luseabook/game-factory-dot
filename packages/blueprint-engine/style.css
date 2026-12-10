@@ -22,8 +22,17 @@ button:hover{border-color:var(--accent)}
 #start{background:var(--accent);color:var(--ink);margin-top:3px}
 .targets{display:flex;gap:7px}
 .targets button{flex:1 1 0}
+.targets button[data-color="amber"]{border-bottom:4px solid #ffd090}
+.targets button[data-color="jade"]{border-bottom:4px solid #a8e7be}
+.targets button[data-color="azure"]{border-bottom:4px solid #9bd6fd}
+.targets button[data-color="violet"]{border-bottom:4px solid #d2b7ee}
 #result{padding:9px 11px 3px;margin-top:10px;border-left:3px solid var(--warn)}
 #result[data-won=true]{border-color:var(--accent)}
 #result h2{font-size:1.2rem;margin:0}
 #result p{font-variant-numeric:tabular-nums;color:var(--muted);font-size:.84rem}
 footer{margin-top:10px}
+.seed-control{display:grid;grid-template-columns:auto minmax(6em,1fr) auto;gap:7px;align-items:center;margin-top:10px;color:var(--muted);font-size:.76rem}
+.seed-control input{width:100%;min-height:44px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font:inherit}
+.seed-control output{grid-column:1/-1}
+#board-coordinate-detail{margin-bottom:9px;color:var(--muted);font-size:.76rem}
+#board-coordinate-detail summary{cursor:pointer;min-height:27px}

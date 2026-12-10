@@ -249,3 +249,17 @@ export function handle(ctx,action,body={}){
     default:fail('NOT_FOUND','未知美术账本动作。',404);
   }
 }
+
+/** Private retained PNG byte resolver for a trusted, same-tenant compiler only. */
+export function resolveArtFiles(ctx,query) {
+  try {
+    const manifest=resolveArtManifest(ctx,query);
+    if(!manifest||manifest.tenantId!==ctx.actor?.tenantId||!readers.has(ctx.actor.role))return null;
+    const items=manifest.document.items.map(item=>{
+      const stored=ctx.db.prepare('SELECT content FROM gf_art_assets WHERE id=?').get(item.assetId)?.content;
+      const bytes=stored?Buffer.from(stored):null;
+      return bytes&&hash(bytes)===item.sha256?{item,bytes}:null;
+    });
+    return items.every(Boolean)?{manifest,items}:null;
+  }catch{return null;}
+}

@@ -3,8 +3,9 @@ import {
 } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { BLUEPRINT_RULESET_ID, BlueprintError, families, validateBlueprint } from './rules.mjs';
-export { BLUEPRINT_RULESET_ID, BlueprintError, blueprintActions, blueprintExamples, families, simulateBlueprint, validateBlueprint }
+export { BLUEPRINT_RULESET_ID, BlueprintError, blueprintActions, blueprintExamples, families, legalBlueprintActions, simulateBlueprint, validateBlueprint }
   from './rules.mjs';
+export {deriveBlueprintProbe} from './proof.mjs';
 
 export const ARTIFACT_FORMAT_VERSION='blueprint-build-v1';
 const MIME=Object.freeze({'game.js':'text/javascript','index.html':'text/html','style.css':'text/css'});

@@ -10,19 +10,26 @@ const config = source => JSON.stringify(source,null,2)+'\n';
 
 /** No arbitrary source, identifiers, credentials, or platform deployment inputs. */
 export async function buildDouyin(options) {
-  if (!options || Object.keys(options).join(',') !== 'outDir' || typeof options.outDir!=='string' || !options.outDir.trim()) {
+  if (!options || Object.keys(options).some(k=>!['outDir','platformOptions'].includes(k)) || typeof options.outDir!=='string' || !options.outDir.trim()) {
     throw new TypeError('Use an output directory only; choose the AppID in the authorized developer IDE.');
   }
-  const [engine,runtime] = await Promise.all([
+  const settings=options.platformOptions??{};
+  if(!settings||Object.getPrototypeOf(settings)!==Object.prototype||Object.keys(settings).some(k=>!['enableStorage','enableTelemetry','adUnitId'].includes(k))||
+    ['enableStorage','enableTelemetry'].some(k=>settings[k]!==undefined&&typeof settings[k]!=='boolean')||
+    (settings.adUnitId!==undefined&&(typeof settings.adUnitId!=='string'||!/^[A-Za-z0-9_.:-]{1,128}$/.test(settings.adUnitId)))||
+    ((settings.enableTelemetry||settings.adUnitId)&&settings.enableStorage!==true))throw new TypeError('Invalid declared platform settings.');
+  const [engine,runtime,adapter] = await Promise.all([
     readFile(new URL('../graybox/engine.mjs',import.meta.url),'utf8'),
     readFile(new URL('./runtime.mjs',import.meta.url),'utf8'),
+    readFile(new URL('../douyin-platform/index.mjs',import.meta.url),'utf8'),
   ]);
   if (!runtimeImport.test(runtime)) throw new Error('Douyin renderer dependency contract changed.');
   const shared=engine.replace(/^export (const|function) /gm,'$1 ');
   const shell=runtime.replace(runtimeImport,'').replace(/^export function /gm,'function ');
-  if (/^\s*(?:import|export)\s/m.test(shared+'\n'+shell)) throw new Error('Bundle requires dependency-free JavaScript.');
+  const platformModule=adapter.replace(/^export (class|function) /gm,'$1 ');
+  if (/^\s*(?:import|export)\s/m.test(shared+'\n'+shell+'\n'+platformModule)) throw new Error('Bundle requires dependency-free JavaScript.');
   const game=`/* Switchlane native graybox; rules ${RULESET_ID}; engine sha256 ${SHA(engine)} */\n(function () {\n'use strict';\n`
-    +shared+'\n'+shell+`
+    +shared+'\n'+shell+'\nconst makeServices=(()=>{\n'+platformModule+'\nreturn createDouyinPlatform;})();\n'+`
 const host = typeof GameGlobal === 'object' && GameGlobal ? GameGlobal : null;
 const platform = typeof tt !== 'undefined' ? tt : host && host.tt;
 const frame = typeof requestAnimationFrame === 'function'
@@ -31,7 +38,14 @@ const frame = typeof requestAnimationFrame === 'function'
 const cancelFrame = typeof cancelAnimationFrame === 'function'
   ? id => cancelAnimationFrame(id) : host && typeof host.cancelAnimationFrame === 'function'
     ? id => host.cancelAnimationFrame(id) : undefined;
-createDouyinGame(platform, { raf: frame, cancelRaf: cancelFrame });
+const options = ${JSON.stringify(settings)};
+const services=platform&&options.enableStorage?makeServices({
+  tt:platform,namespace:'switchlane-native-v1',enableStorage:true,
+  advertising:{enabled:!!options.adUnitId,adUnitId:options.adUnitId,placements:{hint:{dailyLimit:2}}},
+  telemetry:{enabled:options.enableTelemetry===true,consent:()=>host&&typeof host.gfTelemetryConsent==='function'&&host.gfTelemetryConsent()===true,
+    events:{game_result:{scenario:['A','B'],won:'bool',score:'int'}}}
+}):null;
+try{createDouyinGame(platform, { raf: frame, cancelRaf: cancelFrame, services });}catch(error){services?.dispose();throw error;}
 })();\n`;
   const files={
     'game.js':game,
@@ -61,10 +75,11 @@ createDouyinGame(platform, { raf: frame, cancelRaf: cancelFrame });
 if (process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {
   const args=process.argv.slice(2);
   try {
-    if (args.length!==2 || args[0]!=='--out' || args[1].startsWith('--')) {
-      throw new Error('Usage: node packages/douyin-runtime/build.mjs --out OUTPUT_DIR');
+    if (![2,4].includes(args.length) || args[0]!=='--out' || args[1].startsWith('--') || (args.length===4&&(args[2]!=='--platform-config'||args[3].startsWith('--')))) {
+      throw new Error('Usage: node packages/douyin-runtime/build.mjs --out OUTPUT_DIR [--platform-config REVIEWED_OPTIONS.json]');
     }
-    const result=await buildDouyin({outDir:args[1]});
+    const platformOptions=args.length===4?JSON.parse(await readFile(resolve(args[3]),'utf8')):undefined;
+    const result=await buildDouyin({outDir:args[1],platformOptions});
     console.log(JSON.stringify(result,null,2));
   } catch (error) {
     console.error('Native build stopped:',error.message);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { blueprintActions,blueprintExamples,compileBlueprint,simulateBlueprint,verifyArtifact } from './index.mjs';
+import { blueprintExamples,compileBlueprint,legalBlueprintActions,simulateBlueprint,verifyArtifact } from './index.mjs';
 
 const { chromium }=createRequire(import.meta.url)('playwright');
 const {privateKey,publicKey}=generateKeyPairSync('ed25519');
@@ -26,12 +26,21 @@ try {
     assert.ok(verifyArtifact(build,{verificationKey:publicKey}));
     const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
     const errors=[];page.on('pageerror',error=>errors.push(error.message));
-    await page.goto(`http://127.0.0.1:${port}/${blueprint.id}/index.html`);
+    const seed=blueprint.seed;
+    await page.goto(`http://127.0.0.1:${port}/${blueprint.id}/index.html?seed=${seed}`);
+    assert.equal(await page.locator('#seed').textContent(),String(seed));
     await page.getByTestId('blueprint-start').tap();
     const traced=[];
-    let state=simulateBlueprint(blueprint);
+    let state=simulateBlueprint(blueprint,{seed}),memorySequence=[];
+    const crateSolution=['left','left','right','right','right','right'];
     while(!state.completed){
-      const next=blueprintActions[blueprint.family].map(a=>simulateBlueprint(blueprint,{inputs:[...traced,a]}))
+      let next;
+      if(blueprint.family==='crate-push') next=simulateBlueprint(blueprint,{seed,inputs:[...traced,crateSolution[traced.length]]});
+      else if(blueprint.family==='sequence-memory') {
+        if(state.memoryStage==='preview')memorySequence=state.offer.sequence;
+        const action=state.memoryStage==='preview'?'begin':memorySequence[state.cursor];
+        next=simulateBlueprint(blueprint,{seed,inputs:[...traced,action]});
+      } else next=legalBlueprintActions(blueprint,state).map(a=>simulateBlueprint(blueprint,{seed,inputs:[...traced,a]}))
         .sort((a,b)=>b.score-a.score)[0];
       await page.getByTestId('action-'+next.action).tap();
       traced.push(next.action); state=next;

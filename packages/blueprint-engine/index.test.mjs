@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { Script } from 'node:vm';
 import {
-  BlueprintError, blueprintActions, blueprintExamples, compileBlueprint, simulateBlueprint,
+  BlueprintError, blueprintActions, blueprintExamples, compileBlueprint, deriveBlueprintProbe, legalBlueprintActions, simulateBlueprint,
   validateBlueprint, verifyArtifact,
 } from './index.mjs';
 
 const dodge=blueprintExamples['dodge-collect'], route=blueprintExamples['route-choice'];
+const crate=blueprintExamples['crate-push'], memory=blueprintExamples['sequence-memory'];
 const {privateKey,publicKey}=generateKeyPairSync('ed25519');
 const env={signingKey:privateKey}, verifier={verificationKey:publicKey};
 
@@ -66,6 +67,52 @@ test('route reversal: direct saves power on clear route, detour works under obst
   expectBlueprint(()=>simulateBlueprint(route,{inputs:['stay']}),'INVALID_GAME_INPUT');
 });
 
+test('crate grid movement enforces wall geometry and pushes boxes into individual bays', () => {
+  const initial=simulateBlueprint(crate);
+  assert.equal(initial.docked,0);
+  assert.ok(initial.offer.left&&!initial.offer.left.push);
+  const first=simulateBlueprint(crate,{inputs:['left','left']});
+  assert.equal(first.outcome,'crate-docked');
+  assert.equal(first.docked,1);
+  assert.notDeepEqual(first.crates,initial.crates);
+  const wall=simulateBlueprint(crate,{inputs:['left','left','left']});
+  assert.equal(wall.outcome,'crate-blocked');
+  assert.equal(wall.player,first.player);
+  const won=simulateBlueprint(crate,{inputs:['left','left','right','right','right','right']});
+  assert.equal(won.won,true);
+  assert.equal(won.completed,true);
+  assert.equal(won.docked,initial.goals.length);
+  const invalid={...crate,rules:{...crate.rules,grid:crate.rules.grid.map(row=>row.replaceAll('G','.'))}};
+  expectBlueprint(()=>validateBlueprint(invalid),'INVALID_BLUEPRINT_LEVEL');
+});
+
+test('sequence preview is visible, then hidden; only correct recall advances state', () => {
+  const first=simulateBlueprint(memory), available=legalBlueprintActions(memory,first);
+  assert.equal(first.memoryStage,'preview');assert.deepEqual(available,['begin']);
+  expectBlueprint(()=>simulateBlueprint(memory,{inputs:['amber']}),'INVALID_GAME_INPUT');
+  const expected=first.offer.sequence[0], wrong=['amber','jade','azure','violet'].find(x=>x!==expected);
+  const recall=simulateBlueprint(memory,{inputs:['begin']});
+  assert.equal(recall.memoryStage,'recall');assert.equal(recall.offer.sequence,undefined);
+  const miss=simulateBlueprint(memory,{inputs:['begin',wrong]});
+  assert.equal(miss.mistakesLeft,memory.rules.maxMistakes-1);assert.equal(miss.cursor,0);
+  const hit=simulateBlueprint(memory,{inputs:['begin',expected]});
+  assert.equal(hit.cursor,1);assert.equal(hit.remembered,1);
+  const next=simulateBlueprint(memory,{inputs:['begin',...first.offer.sequence]});
+  assert.equal(next.memoryStage,'preview');assert.equal(next.offer.sequence.length,first.offer.sequence.length+1);
+});
+
+test('all named family examples have genuine contextual A/B probe disagreement', () => {
+  for(const bp of Object.values(blueprintExamples)){
+    const proof=deriveBlueprintProbe(bp,'a'.repeat(64));
+    assert.equal(proof.artifactSha256,'a'.repeat(64));
+    assert.equal(new Set(proof.scenarios.map(c=>c.expected)).size,2);
+    for(const c of proof.scenarios) {
+      assert.equal(c.adaptive.choice,c.expected);
+      assert.ok(c.adaptive.progress>c.fixed.find(f=>f.choice!==c.expected).progress);
+    }
+  }
+});
+
 test('fully played replays return terminal result, not readiness or acceptance', () => {
   for (const blueprint of [dodge,route]) {
     const actions=[];
@@ -87,7 +134,7 @@ test('fully played replays return terminal result, not readiness or acceptance',
 test('compiler requires Ed25519 and emits deterministic self-contained artifact bytes', () => {
   expectBlueprint(()=>compileBlueprint(dodge),'BLUEPRINT_SIGNER_REQUIRED');
   expectBlueprint(()=>compileBlueprint(route,{signingKey:generateKeyPairSync('ed448').privateKey}),'BLUEPRINT_SIGNER_REQUIRED');
-  for (const blueprint of [dodge,route]) {
+  for (const blueprint of Object.values(blueprintExamples)) {
     const first=compileBlueprint(blueprint,env), again=compileBlueprint(blueprint,env);
     assert.deepEqual(first,again);
     assert.equal(first.manifest.family,blueprint.family);
