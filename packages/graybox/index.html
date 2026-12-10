@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>折光航道 · Switchlane</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./game.mjs"></script>
+</head>
+<body>
+  <main class="play">
+    <header class="masthead">
+      <div class="brand"><svg viewBox="0 0 24 24" width="27" height="27" aria-hidden="true"><path d="M2 17 9 6l5 8 8-8M2 21h20M19 6h3v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>SWITCHLANE</span></div>
+      <span id="build-tag" class="tag">内部试玩</span>
+    </header>
+    <section class="intro" aria-labelledby="title">
+      <p class="eyebrow"><span class="light"></span> 线路试验 · 01</p>
+      <h1 id="title">折光航道</h1>
+      <p>把能量球送进接收站。直行省能量，借墙能绕过隔断。</p>
+    </section>
+    <section class="console" aria-label="试玩台">
+      <div class="scenario-bar" aria-label="切换局势">
+        <button type="button" id="scenario-a" data-testid="scenario-A" aria-pressed="true"><span class="scenario-id">A</span><span>短程供能</span></button>
+        <button type="button" id="scenario-b" data-testid="scenario-B" aria-pressed="false"><span class="scenario-id">B</span><span>隔断航线</span></button>
+      </div>
+      <div class="board-wrap">
+        <canvas id="board" data-testid="game-board" width="640" height="360" role="img" aria-label="航道位置图"></canvas>
+        <div class="board-meta" aria-hidden="true"><span>航道图 / <span id="map-key">A</span></span><span>种子 <span id="seed-value">4242</span></span></div>
+      </div>
+      <div class="energy" aria-label="剩余电量">
+        <span>电量</span><meter id="charge" min="0" max="234" value="234">234</meter><output id="charge-text">234 / 234</output>
+      </div>
+      <p class="brief" id="brief"></p>
+      <div class="controls">
+        <button type="button" class="primary" id="start" data-testid="game-start">开始试玩<span aria-hidden="true">↗</span></button>
+        <div class="routes" id="routes" hidden>
+          <button type="button" id="direct" data-testid="action-direct"><span>直行</span><kbd aria-hidden="true">1</kbd></button>
+          <button type="button" id="bank" data-testid="action-bank"><span>借墙</span><kbd aria-hidden="true">2</kbd></button>
+        </div>
+      </div>
+      <section id="result" class="result" data-testid="game-result" data-won="" data-reason="" aria-live="polite" hidden>
+        <div><p class="result-kicker" id="result-kicker"></p><h2 id="result-title"></h2><p id="result-detail"></p></div>
+        <button type="button" id="retry" data-testid="play-again" class="secondary">再试一条</button>
+      </section>
+      <p id="evidence" class="evidence" data-testid="evidence-status" data-state="local" role="status">本地试玩 · 不上传证据</p>
+    </section>
+    <footer class="fine-print"><span>灰盒 · 只验证路线决策</span><span>规则 <code>route-switch-1</code></span></footer>
+  </main>
+</body>
+</html>

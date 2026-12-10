@@ -1,0 +1,29 @@
+:root{color-scheme:dark;--ink:#0b1418;--surface:#132228;--line:#304751;--fg:#ecf5f2;--muted:#a6bdc3;--accent:#a8e7be;--warn:#ffd090;font:16px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--ink);color:var(--fg);padding:0 max(14px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(14px,env(safe-area-inset-left))}
+main{margin:auto;max-width:680px;padding-top:max(16px,env(safe-area-inset-top));padding-bottom:16px}
+header,footer,.machine-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{padding:8px 0 12px;border-bottom:1px solid var(--line);margin-bottom:18px}
+.mark{font-weight:850;color:var(--accent);letter-spacing:.12em;font-size:.75rem}
+.badge{border:1px solid var(--line);border-radius:6px;color:var(--muted);padding:2px 7px;font-size:.72rem}
+.eyebrow,footer{font-size:.72rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.eyebrow{margin-bottom:3px}
+h1{margin:0;font-size:clamp(1.7rem,7vw,3rem);letter-spacing:-.045em;line-height:1.2}
+p{margin:6px 0}
+#instructions{color:var(--muted);font-size:.94rem}
+.machine{border:1px solid var(--line);border-radius:13px;background:var(--surface);padding:clamp(8px,3vw,16px);margin-top:16px}
+.machine-top{color:var(--muted);font-size:.8rem;font-variant-numeric:tabular-nums;min-height:27px}
+canvas{display:block;width:100%;aspect-ratio:600/335;height:auto;border:1px solid var(--line);border-radius:8px}
+#round-description{min-height:26px;font-size:.88rem;margin:9px 0}
+button{width:100%;min-height:44px;padding:8px 5px;border:1px solid var(--line);border-radius:9px;color:var(--fg);background:var(--ink);font:inherit;font-weight:700;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+button:hover{border-color:var(--accent)}
+#start{background:var(--accent);color:var(--ink);margin-top:3px}
+.targets{display:flex;gap:7px}
+.targets button{flex:1 1 0}
+#result{padding:9px 11px 3px;margin-top:10px;border-left:3px solid var(--warn)}
+#result[data-won=true]{border-color:var(--accent)}
+#result h2{font-size:1.2rem;margin:0}
+#result p{font-variant-numeric:tabular-nums;color:var(--muted);font-size:.84rem}
+footer{margin-top:10px}

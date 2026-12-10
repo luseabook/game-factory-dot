@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>Game Factory · 制片台</title>
+  <link rel="stylesheet" href="/console/style.css">
+  <script type="module" src="/console/app.mjs"></script>
+</head>
+<body>
+  <a class="skip" href="#main">跳到工作区</a>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-brand" viewBox="0 0 32 32"><path d="M16 3 28 10v12l-12 7L4 22V10l12-7Z"/><path d="m4 10 12 7 12-7M16 17v12M10 6.5l12 7v6.7"/></symbol>
+    <symbol id="i-board" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m6-16v16"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10ZM13 3v7h7M8 14h8m-8 3h5"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.6 7M3 4v7h7m2-4v5l3 2"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2 1.4 1.4m0-14-1.4 1.4M6.4 17.6 5 19"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 13a9 9 0 0 1-10-10 9 9 0 1 0 10 10Z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 8a8 8 0 0 0-13-3L3 9m0-5v5h5m-4 7a8 8 0 0 0 13 3l4-4m0 5v-5h-5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-flask" viewBox="0 0 24 24"><path d="M8 3h8m-6 0v7l-5 8a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-8V3M8 15h8"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s7-3 7-9V5l-7-3-7 3v8c0 6 7 9 7 9Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  </svg>
+
+  <div class="app-shell">
+    <aside class="rail" aria-label="工作台">
+      <a href="#pipeline" class="brand" aria-label="Game Factory 制片台首页">
+        <span class="brand-mark"><svg aria-hidden="true"><use href="#i-brand"/></svg></span>
+        <span><strong>Game Factory</strong><small>内部制片台</small></span>
+      </a>
+      <nav aria-label="工作区">
+        <span class="nav-heading">工作区</span>
+        <a class="nav-link" href="#pipeline" aria-current="location"><svg aria-hidden="true"><use href="#i-board"/></svg>产线概览</a>
+        <a class="nav-link" href="#intake"><svg aria-hidden="true"><use href="#i-file"/></svg>提案与立项</a>
+        <a class="nav-link" href="#activity"><svg aria-hidden="true"><use href="#i-history"/></svg>活动记录</a>
+      </nav>
+      <div class="rail-bottom">
+        <div class="scope-card"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>内部 H5</strong><p>不开放外部租户、交易或真实付款。</p></div></div>
+        <button id="theme" class="button ghost full" type="button" aria-pressed="false"><svg aria-hidden="true"><use href="#i-sun"/></svg><span>切到浅色</span></button>
+      </div>
+    </aside>
+
+    <main id="main" class="workspace" tabindex="-1">
+      <header class="topbar">
+        <div class="crumb"><span>工作区</span><span class="crumb-slash" aria-hidden="true">/</span><strong>制作总览</strong></div>
+        <div class="top-actions">
+          <span id="connection" class="connection" role="status">正在连接</span>
+          <button type="button" id="refresh" class="button icon" aria-label="刷新工作台" title="刷新工作台"><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        </div>
+      </header>
+
+      <div class="content">
+        <section id="pipeline" class="hero" aria-labelledby="page-title">
+          <div class="hero-pattern" aria-hidden="true"></div>
+          <div class="hero-copy"><p class="eyebrow"><span class="rule"></span>GAME FACTORY / INTERNAL</p><h1 id="page-title">从提案到试玩，<br>每一步都有证据。</h1>
+            <p>筛选候选、验证玩法、审核同一构建。<br class="desktop-break">在投入制作前，先证明这个点子值得做。</p>
+            <button type="button" class="button primary" data-jump="intake"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建提案批次</button>
+          </div>
+          <div class="hero-card" aria-label="首迭代检查点">
+            <span class="hero-card-note">WORKFLOW / 01</span>
+            <ol id="stages" class="stages">
+              <li><span>01</span><div><b>提案筛选</b><small>十个候选，最多锁定一个</small></div></li>
+              <li><span>02</span><div><b>灰盒构建</b><small>记录构建摘要与规则版本</small></div></li>
+              <li><span>03</span><div><b>对照采证</b><small>相同初态，验证不同选择</small></div></li>
+              <li><span>04</span><div><b>试玩与裁决</b><small>以实际试玩的构建为准</small></div></li>
+            </ol>
+          </div>
+        </section>
+
+        <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+        <section class="stats" aria-label="产线指标" id="stats"><div class="metric skeleton"></div><div class="metric skeleton"></div><div class="metric skeleton"></div></section>
+
+        <section class="panel" aria-labelledby="projects-title">
+          <div class="section-header"><div><p class="eyebrow">PRODUCTION</p><h2 id="projects-title">制作队列</h2><p>从每个项目打开检查点和对应的验收证据。</p></div><span class="pill" id="project-count">正在载入</span></div>
+          <div id="projects"><div class="empty">正在载入项目…</div></div>
+        </section>
+
+        <section id="intake" class="panel" aria-labelledby="intake-title">
+          <div class="section-header"><div><p class="eyebrow">GREENLIGHT</p><h2 id="intake-title">提案与立项</h2><p>先过资格线，再排名。灰盒失败时结束该批，不递补。</p></div></div>
+          <div id="intake-message" class="notice local-notice" role="status" hidden></div>
+          <div class="intake-grid">
+            <div class="intake-input">
+              <h3>准备一个完整批次</h3>
+              <p>导入含 10 个不同提案的 JSON；或用演示样本验证工作流。演示数据不代表市场调研。</p>
+              <div class="row wrap"><button class="button" id="demo" type="button"><svg aria-hidden="true"><use href="#i-flask"/></svg>载入演示样本</button><label class="button file-button"><svg aria-hidden="true"><use href="#i-file"/></svg>导入 JSON<input id="file" class="sr-only" type="file" accept=".json,application/json"></label></div>
+              <details class="paste"><summary>粘贴 JSON</summary><label for="json-input" class="sr-only">提案 JSON</label><textarea id="json-input" rows="6" spellcheck="false" placeholder="粘贴候选数组，或 { &quot;candidates&quot;: [...] }"></textarea><button class="button" type="button" id="parse">预览提案</button></details>
+            </div>
+            <div class="intake-preview"><div class="row between"><h3>待提交提案</h3><span class="pill" id="draft-count">0 / 10</span></div><div id="draft" class="draft-list"><p class="hint">还没有提案。可载入一组已标注的演示样本。</p></div><div class="row wrap"><button id="submit-batch" class="button primary" type="button" disabled>提交批次<svg aria-hidden="true"><use href="#i-arrow"/></svg></button><button id="clear" class="button ghost" type="button" disabled>清空</button></div></div>
+          </div>
+          <div id="batches" class="batch-area"></div>
+        </section>
+
+        <section id="activity" class="panel" aria-labelledby="activity-title">
+          <div class="section-header"><div><p class="eyebrow">AUDIT TRAIL</p><h2 id="activity-title">活动记录</h2><p>服务端返回的真实记录，按新到旧显示。</p></div></div>
+          <div id="events"><div class="empty">正在载入活动…</div></div>
+        </section>
+      </div>
+      <footer class="footer">Game Factory <span>内部 H5 · v0.1</span></footer>
+    </main>
+  </div>
+
+  <dialog id="drawer" class="drawer" aria-labelledby="drawer-title">
+    <header class="drawer-header"><div><p class="eyebrow">PROJECT DETAIL</p><h2 id="drawer-title">项目详情</h2></div><button class="button icon" type="button" id="close-drawer" aria-label="关闭项目详情"><svg aria-hidden="true"><use href="#i-x"/></svg></button></header>
+    <div id="drawer-body"></div>
+  </dialog>
+  <dialog id="confirmation" class="confirmation" aria-labelledby="confirm-title"><form method="dialog" id="confirm-form"><p class="eyebrow">HUMAN DECISION</p><h2 id="confirm-title">确认裁决</h2><p id="confirm-info"></p><div id="confirmation-message" class="notice local-notice" role="status" hidden></div><label for="reason">裁决依据</label><textarea id="reason" name="reason" required maxlength="500" rows="4" placeholder="写下你观察到的结果，以及这个决定的理由。"></textarea><div class="row end"><button type="button" class="button" id="cancel-decision">取消</button><button type="submit" class="button primary" id="confirm-decision">确认提交</button></div></form></dialog>
+</body>
+</html>

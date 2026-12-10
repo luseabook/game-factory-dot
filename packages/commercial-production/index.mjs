@@ -1,0 +1,480 @@
+import {randomUUID} from "node:crypto";
+import {GreenlightInputError, screenBatch} from "../greenlight/index.mjs";
+import {canonical, digest, isHash, isId, isObject, isText, readGraybox, readLedger, readQuality} from "./evidence.mjs";
+export {QUALITY_GATES, SCORE_AXES, qualityGatesFor} from "./evidence.mjs";
+
+export class ProductionError extends Error {
+  constructor(code, message, status = 409) {
+    super(message);
+    this.name = "ProductionError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+const wrong = (code, message, status) => { throw new ProductionError(code, message, status); };
+const access = new Set(["owner", "operator", "reviewer", "worker", "auditor"]);
+const first = "GRAYBOX_PENDING";
+const nowISO = now => new Date(now).toISOString();
+
+export function install(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS gf_prod_batches (
+      id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, batch_id TEXT NOT NULL,
+      submitted_by TEXT NOT NULL, batch_sha256 TEXT NOT NULL, source_snapshot TEXT NOT NULL,
+      result TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(tenant_id,batch_id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS gf_prod_projects (
+      id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, owner_epoch INTEGER NOT NULL CHECK(owner_epoch>0),
+      batch_pk TEXT NOT NULL UNIQUE REFERENCES gf_prod_batches(id), candidate_id TEXT NOT NULL, title TEXT NOT NULL,
+      coder_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0), state TEXT NOT NULL,
+      version_id TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS gf_prod_projects_tenant ON gf_prod_projects(tenant_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS gf_prod_versions (
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES gf_prod_projects(id), tenant_id TEXT NOT NULL,
+      version_number INTEGER NOT NULL CHECK(version_number>0), parent_id TEXT REFERENCES gf_prod_versions(id),
+      completed_reworks INTEGER NOT NULL CHECK(completed_reworks BETWEEN 0 AND 2),
+      payload TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(project_id,version_number)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS gf_prod_evidence (
+      id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES gf_prod_projects(id),
+      version_id TEXT NOT NULL REFERENCES gf_prod_versions(id), tenant_id TEXT NOT NULL,
+      kind TEXT NOT NULL, evidence_key TEXT NOT NULL, evidence_sha256 TEXT NOT NULL, actor_id TEXT NOT NULL,
+      payload TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(version_id,kind,evidence_key)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS gf_prod_events (
+      id INTEGER PRIMARY KEY, project_id TEXT NOT NULL REFERENCES gf_prod_projects(id),
+      version_id TEXT NOT NULL REFERENCES gf_prod_versions(id), tenant_id TEXT NOT NULL,
+      revision INTEGER NOT NULL, actor_id TEXT NOT NULL, event_type TEXT NOT NULL,
+      payload TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(project_id,revision)
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS gf_prod_batches_no_update BEFORE UPDATE ON gf_prod_batches
+      BEGIN SELECT RAISE(ABORT,'greenlight batch is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS gf_prod_batches_no_delete BEFORE DELETE ON gf_prod_batches
+      BEGIN SELECT RAISE(ABORT,'greenlight batch is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS gf_prod_evidence_no_update BEFORE UPDATE ON gf_prod_evidence
+      BEGIN SELECT RAISE(ABORT,'production evidence is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS gf_prod_evidence_no_delete BEFORE DELETE ON gf_prod_evidence
+      BEGIN SELECT RAISE(ABORT,'production evidence is append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS gf_prod_events_no_update BEFORE UPDATE ON gf_prod_events
+      BEGIN SELECT RAISE(ABORT,'production events are append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS gf_prod_events_no_delete BEFORE DELETE ON gf_prod_events
+      BEGIN SELECT RAISE(ABORT,'production events are append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS gf_prod_versions_no_delete BEFORE DELETE ON gf_prod_versions
+      BEGIN SELECT RAISE(ABORT,'production version history is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS gf_prod_versions_freeze BEFORE UPDATE ON gf_prod_versions
+      WHEN OLD.id<>NEW.id OR OLD.project_id<>NEW.project_id OR OLD.tenant_id<>NEW.tenant_id
+        OR OLD.version_number<>NEW.version_number OR OLD.parent_id IS NOT NEW.parent_id
+        OR OLD.created_at<>NEW.created_at OR NOT EXISTS (
+          SELECT 1 FROM gf_prod_projects p
+          WHERE p.id=OLD.project_id AND p.version_id=OLD.id AND p.tenant_id=OLD.tenant_id
+        )
+      BEGIN SELECT RAISE(ABORT,'frozen version cannot change'); END;
+  `);
+}
+
+function versionRow(db, id) {
+  return db.prepare("SELECT * FROM gf_prod_versions WHERE id=?").get(id);
+}
+function readVersion(v, details = true) {
+  const data = JSON.parse(v.payload);
+  return {
+    id: v.id, number: v.version_number, parentId: v.parent_id,
+    completedReworks: v.completed_reworks, createdAt: v.created_at,
+    ...(details ? data : {}),
+  };
+}
+function readProject(row, effectiveVersion) {
+  const v = readVersion(effectiveVersion);
+  return {
+    id: row.id, title: row.title, candidateId: row.candidate_id, tenantId: row.tenant_id,
+    ownerEpoch: row.owner_epoch, revision: row.revision, state: row.state, versionId: v.id,
+    buildSha256: v.build?.buildSha256 ?? null, rulesetId: v.ledger?.rulesetId ?? null,
+    qualityStatus: v.quality?.verdict ?? null, qualityTotal: v.quality?.assessment.total ?? null,
+    qualityScope: v.ledger?.qualityScope ?? (v.ledger ? "COMMERCIAL_REVIEW" : null),
+    qualityId: v.quality?.id ?? null, decision: v.decision?.decision ?? null,
+    approvalId: v.decision?.id ?? null, updatedAt: row.updated_at,
+    coderId: effectiveVersion.tenant_id === row.tenant_id ? row.coder_id : null,
+  };
+}
+
+export function lookupProject(db, projectId) {
+  const r = db.prepare("SELECT * FROM gf_prod_projects WHERE id=?").get(projectId);
+  return r ? readProject(r, versionRow(db, r.version_id)) : null;
+}
+
+function newPayload(reworkCause = null, changeNote = null) {
+  return {reworkCause, changeNote, infraFailures:0, blueprint:null, graybox:null, ledger:null, build:null,
+    quality:null, decision:null};
+}
+function insertVersion(db, row, payload) {
+  db.prepare("INSERT INTO gf_prod_versions VALUES(?,?,?,?,?,?,?,?)").run(
+    row.id,row.project_id,row.tenant_id,row.version_number,row.parent_id,row.completed_reworks,
+    canonical(payload),row.created_at);
+}
+
+function addEvent(db, row, actorId, type, payload, when) {
+  db.prepare(`INSERT INTO gf_prod_events
+    (project_id,version_id,tenant_id,revision,actor_id,event_type,payload,created_at)
+    VALUES(?,?,?,?,?,?,?,?)`).run(row.id,row.version_id,row.tenant_id,row.revision,actorId,type,canonical(payload),when);
+}
+function addEvidence(ctx, row, version, kind, key, data, when) {
+  if (ctx.db.prepare("SELECT id FROM gf_prod_evidence WHERE version_id=? AND kind=? AND evidence_key=?").get(version.id,kind,key)) {
+    ctx.fail("PRODUCTION_DUPLICATE_EVIDENCE","此版本已记录相同证据",409);
+  }
+  const id = randomUUID();
+  ctx.db.prepare("INSERT INTO gf_prod_evidence VALUES(?,?,?,?,?,?,?,?,?,?)").run(
+    id,row.id,version.id,row.tenant_id,kind,key,digest(data),ctx.actor.userId,canonical(data),when);
+  return id;
+}
+
+function role(ctx, ...allowed) {
+  if (!allowed.includes(ctx.actor.role)) ctx.fail("PRODUCTION_ROLE_REQUIRED","当前角色不能执行此工步",403);
+}
+function validation(ctx, ok, message) {
+  if (!ok) ctx.fail("PRODUCTION_INVALID_INPUT",message,422);
+}
+function ready(ctx, row, ...states) {
+  if (!states.includes(row.state)) ctx.fail("PRODUCTION_STATE_CONFLICT",`当前状态 ${row.state} 不能执行此工步`,409);
+}
+function independent(ctx, ...actors) {
+  if (actors.includes(ctx.actor.userId)) ctx.fail("PRODUCTION_INDEPENDENCE_REQUIRED","此工步必须由不同身份复核",403);
+}
+function owned(ctx, id) {
+  validation(ctx,isId(id),"projectId 不合法");
+  const row = ctx.db.prepare("SELECT * FROM gf_prod_projects WHERE id=? AND tenant_id=?").get(id,ctx.actor.tenantId);
+  if (!row) ctx.fail("PRODUCTION_NOT_FOUND","找不到该制作项目",404);
+  return row;
+}
+
+function loadWrite(ctx, b) {
+  const row = owned(ctx,b.projectId);
+  validation(ctx,Number.isSafeInteger(b.revision) && b.revision > 0 && isId(b.versionId),"缺少当前版本与修订号");
+  if (row.revision !== b.revision || row.version_id !== b.versionId) {
+    ctx.fail("PRODUCTION_REVISION_CONFLICT","制作版本或修订号已变化",409);
+  }
+  return {row,version:versionRow(ctx.db,row.version_id),when:nowISO(ctx.now)};
+}
+
+function buildRole(ctx, row) {
+  role(ctx,"owner","operator","worker");
+  if (ctx.actor.role==="worker" && row.coder_id!==ctx.actor.userId) {
+    ctx.fail("PRODUCTION_ROLE_REQUIRED","不是此版本责任程序员",403);
+  }
+}
+function resolveBlueprint(ctx,row,version,artifactId,purpose) {
+  const request={artifactId,tenantId:row.tenant_id,projectId:row.id,versionId:version.id,
+    candidateId:row.candidate_id,ownerEpoch:row.owner_epoch,purpose};
+  return typeof ctx.resolveBlueprintArtifact==="function" ? ctx.resolveBlueprintArtifact(request) :
+    typeof ctx.resolveRunnerResult==="function" ? ctx.resolveRunnerResult(artifactId) : null;
+}
+function boundResult(v,row,version) {
+  return v && v.artifactBound===true && ["SUCCEEDED","COMPLETE","COMPLETED"].includes(v.state ?? v.status) &&
+    v.tenantId===row.tenant_id && v.projectId===row.id && v.versionId===version.id &&
+    isId(v.rulesetId) && isHash(v.buildSha256) && isHash(v.evidenceSha256);
+}
+function readBlueprint(ctx,v,row,version,artifactId) {
+  if (!boundResult(v,row,version) || v.kind!=="SAFE_BLUEPRINT_COMPILE" ||
+      v.artifactId!==artifactId || v.candidateId!==row.candidate_id || v.ownerEpoch!==row.owner_epoch ||
+      !isHash(v.sourceDigest) || v.sourceCommit!=null ||
+      !isId(v.compilerId) || !isId(v.signatureKeyId)) {
+    ctx.fail("PRODUCTION_BLUEPRINT_UNVERIFIED","缺少本版本可信蓝图工件或签名绑定",409);
+  }
+  const checks = v.automatedChecks;
+  if (!isObject(checks) || checks.schemaValidated!==true || checks.artifactSignatureVerified!==true ||
+      checks.deterministicReplay!==true) {
+    ctx.fail("PRODUCTION_BLUEPRINT_UNVERIFIED","尚未核对蓝图结构、签名及确定性重编",409);
+  }
+  // These are properties of the compiler and its immutable output, not human or channel checks.
+  return {artifactId,sourceDigest:v.sourceDigest,buildSha256:v.buildSha256,rulesetId:v.rulesetId,
+    evidenceSha256:v.evidenceSha256,compilerId:v.compilerId,signatureKeyId:v.signatureKeyId,
+    automatedChecks:{schemaValidated:true,artifactSignatureVerified:true,deterministicReplay:true},
+    kind:"SAFE_BLUEPRINT_COMPILE",verificationScope:"COMPILER_AND_ARTIFACT_ONLY"};
+}
+function write(ctx, previous, version, payload, state, event, data) {
+  const {row,when} = previous;
+  const updated = {...row,state,revision:row.revision+1,version_id:version.id,updated_at:when};
+  const stored = ctx.db.prepare(`UPDATE gf_prod_projects SET state=?,revision=?,version_id=?,updated_at=?
+      WHERE id=? AND tenant_id=? AND revision=? AND version_id=?`).run(
+    state,updated.revision,version.id,when,row.id,row.tenant_id,row.revision,row.version_id);
+  if (stored.changes !== 1) ctx.fail("PRODUCTION_REVISION_CONFLICT","制作版本或修订号已变化",409);
+  ctx.db.prepare("UPDATE gf_prod_versions SET completed_reworks=?,payload=? WHERE id=?").run(
+    version.completed_reworks,canonical(payload),version.id);
+  addEvent(ctx.db,updated,ctx.actor.userId,event,data,when);
+  const saved = {...version,payload:canonical(payload)};
+  return {project:readProject(updated,saved),version:readVersion(saved)};
+}
+
+function intake(ctx,b) {
+  role(ctx,"owner","operator");
+  validation(ctx,isId(b.batchId) && isId(b.coderId),"需要稳定批次键与责任程序员身份");
+  if (b.coderId === ctx.actor.userId) ctx.fail("PRODUCTION_INDEPENDENCE_REQUIRED","选题签署人与责任程序员必须不同",403);
+  if (ctx.db.prepare("SELECT id FROM gf_prod_batches WHERE tenant_id=? AND batch_id=?").get(ctx.actor.tenantId,b.batchId)) {
+    ctx.fail("PRODUCTION_BATCH_LOCKED","批次已冻结，不能重排或递补",409);
+  }
+  let result;
+  try { result = screenBatch(b.candidates); }
+  catch(e) {
+    if (e instanceof GreenlightInputError) ctx.fail(e.code,e.message,422);
+    throw e;
+  }
+  // Store only declared candidate fields, not arbitrary unvalidated metadata.
+  const snapshot = b.candidates.map(({id,title,pitch,mechanic,checks,scores,source}) => ({
+    id,title,pitch,mechanic,
+    checks:{ip:checks.ip,name:checks.name,template:checks.template},
+    scores:{hook:scores.hook,micro:scores.micro,retention:scores.retention,feasibility:scores.feasibility},
+    source:{kind:source.kind,reference:source.reference,observedAt:source.observedAt,
+      observation:source.observation,assumption:source.assumption,experiment:source.experiment},
+  })).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+  const when = nowISO(ctx.now), batchPk = randomUUID(), batchSha256 = digest(snapshot);
+  ctx.db.prepare("INSERT INTO gf_prod_batches VALUES(?,?,?,?,?,?,?,?)").run(
+    batchPk,ctx.actor.tenantId,b.batchId,ctx.actor.userId,batchSha256,canonical(snapshot),canonical(result),when);
+  const batch = {...result,batchId:b.batchId,batchSha256};
+  if (!result.selectedId) return {batch,project:null,version:null};
+  const selected = snapshot.find(({id})=>id===result.selectedId);
+  const row = {
+    id:randomUUID(),tenant_id:ctx.actor.tenantId,owner_epoch:1,batch_pk:batchPk,candidate_id:selected.id,
+    title:selected.title,coder_id:b.coderId,revision:1,state:first,version_id:randomUUID(),created_at:when,updated_at:when,
+  };
+  ctx.db.prepare("INSERT INTO gf_prod_projects VALUES(?,?,?,?,?,?,?,?,?,?,?,?)").run(
+    row.id,row.tenant_id,row.owner_epoch,row.batch_pk,row.candidate_id,row.title,
+    row.coder_id,row.revision,row.state,row.version_id,row.created_at,row.updated_at);
+  const version = {id:row.version_id,project_id:row.id,tenant_id:row.tenant_id,version_number:1,parent_id:null,
+    completed_reworks:0,created_at:when,payload:canonical(newPayload())};
+  insertVersion(ctx.db,version,newPayload());
+  addEvent(ctx.db,row,ctx.actor.userId,"production.intake",{batchId:b.batchId,batchSha256,selectedId:selected.id},when);
+  return {batch,project:readProject(row,version),version:readVersion(version)};
+}
+
+function inspect(ctx,row) {
+  const current = versionRow(ctx.db,row.version_id);
+  const sameTenant = current.tenant_id === row.tenant_id;
+  const versions = ctx.db.prepare("SELECT * FROM gf_prod_versions WHERE project_id=? AND tenant_id=? ORDER BY version_number")
+    .all(row.id,row.tenant_id).map(row => readVersion(row));
+  const events = ctx.db.prepare(`SELECT revision,event_type,payload,created_at FROM gf_prod_events
+      WHERE project_id=? AND tenant_id=? ORDER BY revision DESC LIMIT 100`).all(row.id,row.tenant_id)
+    .map(event => ({revision:event.revision,type:event.event_type,at:event.created_at,detail:JSON.parse(event.payload)}));
+  const batchRow = sameTenant ? ctx.db.prepare(`SELECT batch_id,batch_sha256,source_snapshot,result,created_at FROM gf_prod_batches
+      WHERE id=? AND tenant_id=?`).get(row.batch_pk,row.tenant_id) : null;
+  return {project:readProject(row,current),version:readVersion(current,sameTenant),versions,events,
+    batch:batchRow ? {id:batchRow.batch_id,sha256:batchRow.batch_sha256,
+      candidates:JSON.parse(batchRow.source_snapshot),result:JSON.parse(batchRow.result),createdAt:batchRow.created_at} : null};
+}
+
+export function handle(ctx, action, b = {}) {
+  if (!ctx.actor || !access.has(ctx.actor.role)) ctx.fail("PRODUCTION_ROLE_REQUIRED","当前角色没有产线权限",403);
+  validation(ctx,isObject(b),"请求体必须是对象");
+  if (action === "production.list") {
+    const projects=ctx.db.prepare("SELECT * FROM gf_prod_projects WHERE tenant_id=? ORDER BY updated_at DESC,id LIMIT 100")
+      .all(ctx.actor.tenantId).map(row=>readProject(row,versionRow(ctx.db,row.version_id)));
+    const batches=ctx.db.prepare(`SELECT batch_id,batch_sha256,result,created_at FROM gf_prod_batches
+      WHERE tenant_id=? ORDER BY created_at DESC,id LIMIT 100`).all(ctx.actor.tenantId)
+      .map(row=>({batchId:row.batch_id,batchSha256:row.batch_sha256,createdAt:row.created_at,
+        ...JSON.parse(row.result)}));
+    return {projects,batches};
+  }
+  if (action === "production.get") return inspect(ctx,owned(ctx,b.projectId));
+  if (action === "production.intake") return intake(ctx,b);
+  const actions = ["production.register_blueprint","production.graybox","production.lock_ledger","production.register_build",
+    "production.quality","production.decide","production.start_rework"];
+  if (!actions.includes(action)) ctx.fail("PRODUCTION_UNKNOWN_ACTION","未知产线操作",404);
+  const previous = loadWrite(ctx,b), {row,version,when} = previous;
+  const v = JSON.parse(version.payload);
+  const record = (kind,key,data) => addEvidence(ctx,row,version,kind,key,data,when);
+  const advance = (state,detail) => write(ctx,previous,version,v,state,action,detail);
+
+  if (action === "production.register_blueprint") {
+    buildRole(ctx,row);
+    ready(ctx,row,first);
+    validation(ctx,isId(b.artifactId),"需要可信蓝图工件 ID");
+    if (v.blueprint) ctx.fail("PRODUCTION_BLUEPRINT_LOCKED","版本已绑定蓝图，不能替换",409);
+    const verified=resolveBlueprint(ctx,row,version,b.artifactId,"GRAYBOX");
+    const blueprint=readBlueprint(ctx,verified,row,version,b.artifactId);
+    const id=record("BLUEPRINT_ARTIFACT",blueprint.evidenceSha256,blueprint);
+    let automatedEvidenceId=null, automatedProof=null;
+    // A compiler may supply separate, genuinely measured comparison evidence;
+    // schema validation/deterministic compilation alone never creates this row.
+    if (verified.proof!=null) {
+      if (!isHash(verified.proofEvidenceSha256)) {
+        ctx.fail("PRODUCTION_BLUEPRINT_UNVERIFIED","自动灰盒需独立的采证清单摘要",409);
+      }
+      const proof=readGraybox(verified.proof,ctx.fail);
+      if (proof.artifactSha256!==blueprint.buildSha256) {
+        ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","自动灰盒与蓝图不是同一构建",409);
+      }
+      automatedProof={...proof,kind:"AUTOMATED_COMPARISON",evidenceSha256:verified.proofEvidenceSha256};
+      automatedEvidenceId=record("AUTOMATED_GRAYBOX",verified.proofEvidenceSha256,automatedProof);
+    }
+    v.blueprint={id,...blueprint,recordedBy:ctx.actor.userId,automatedEvidenceId,automatedProof};
+    return advance(first,{evidenceId:id,artifactId:blueprint.artifactId,automatedEvidenceId});
+  }
+
+  if (action === "production.graybox") {
+    role(ctx,"reviewer");
+    ready(ctx,row,first);
+    independent(ctx,row.coder_id,v.blueprint?.recordedBy);
+    let proof, automatedEvidenceId=null;
+    if (b.automatedEvidenceId!==undefined) {
+      validation(ctx,b.proof===undefined && isId(b.automatedEvidenceId),"人工证据与自动证据只能选择一种");
+      if (!v.blueprint?.automatedProof || b.automatedEvidenceId!==v.blueprint.automatedEvidenceId) {
+        ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","找不到本版本已核验的自动灰盒",409);
+      }
+      automatedEvidenceId=b.automatedEvidenceId;
+      proof=v.blueprint.automatedProof;
+    } else {
+      proof=readGraybox(b.proof,ctx.fail);
+      if (v.blueprint && proof.artifactSha256!==v.blueprint.buildSha256) {
+        ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","灰盒必须对应本版本绑定的蓝图工件",409);
+      }
+      if (v.blueprint?.automatedProof?.pass===false && proof.pass) {
+        ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","已核验的自动灰盒有失败结果，不能用另一声明放行",409);
+      }
+    }
+    const evidence={...proof,reviewedBy:ctx.actor.userId,automatedEvidenceId};
+    const id = record("GRAYBOX",digest(evidence),evidence);
+    v.graybox={id,by:ctx.actor.userId,proof,automatedEvidenceId};
+    return advance(proof.pass?"LEDGER_PENDING":"GRAYBOX_REJECTED",{evidenceId:id,automatedEvidenceId,pass:proof.pass});
+  }
+  if (action === "production.lock_ledger") {
+    role(ctx,"reviewer");
+    ready(ctx,row,"LEDGER_PENDING");
+    independent(ctx,row.coder_id);
+    const ledger = readLedger(b.ledger,ctx.fail);
+    if (v.blueprint ? ledger.sourceDigest!==v.blueprint.sourceDigest ||
+        ledger.rulesetId!==v.blueprint.rulesetId : ledger.sourceDigest!==null) {
+      ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","蓝图账本必须锁定本版本已绑定的源规范摘要与规则",409);
+    }
+    if (!ledger.seeds.every(({scenario})=>v.graybox.proof.scenarios.some(row=>row.id===scenario))) {
+      ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","账本种子必须覆盖已验证的两种灰盒局势",422);
+    }
+    const id = record("LEDGER",ledger.artifactSha256,ledger);
+    v.ledger={...ledger,id,by:ctx.actor.userId};
+    return advance("BUILD_PENDING",{ledgerId:id,rulesetId:ledger.rulesetId});
+  }
+  if (action === "production.register_build") {
+    buildRole(ctx,row);
+    ready(ctx,row,"BUILD_PENDING");
+    const usingArtifact=b.artifactId!==undefined;
+    validation(ctx,usingArtifact ? isId(b.artifactId) && b.jobId===undefined : isId(b.jobId),
+      "需要一个可信蓝图工件 ID 或 Runner 作业键");
+    const verified = usingArtifact ? resolveBlueprint(ctx,row,version,b.artifactId,"BUILD") :
+      typeof ctx.resolveRunnerResult==="function" ? ctx.resolveRunnerResult(b.jobId) : null;
+    if (!boundResult(verified,row,version) || verified.rulesetId!==v.ledger.rulesetId) {
+      ctx.fail("PRODUCTION_BUILD_UNVERIFIED","尚未核验本租户、项目、版本与规则的不可变构建",409);
+    }
+    if (verified.sourceCommit && verified.sourceCommit!==v.ledger.sourceCommit) {
+      ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","构建不是锁定的源提交",409);
+    }
+    let blueprint=null;
+    if (usingArtifact || v.blueprint || verified.kind==="SAFE_BLUEPRINT_COMPILE") {
+      blueprint=readBlueprint(ctx,verified,row,version,b.artifactId ?? b.jobId);
+      if (!v.blueprint || blueprint.artifactId!==v.blueprint.artifactId ||
+          blueprint.sourceDigest!==v.ledger.sourceDigest ||
+          blueprint.buildSha256!==v.graybox.proof.artifactSha256 ||
+          blueprint.evidenceSha256!==v.blueprint.evidenceSha256 ||
+          blueprint.compilerId!==v.blueprint.compilerId ||
+          blueprint.signatureKeyId!==v.blueprint.signatureKeyId) {
+        ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","构建不是已绑定并完成灰盒的蓝图工件",409);
+      }
+    }
+    if (version.parent_id) {
+      const predecessor = readVersion(versionRow(ctx.db,version.parent_id));
+      if (predecessor.build?.buildSha256 === verified.buildSha256) {
+        ctx.fail("PRODUCTION_BUILD_UNCHANGED","整改版本不能用相同构建重新申报",409);
+      }
+    }
+    const evidence={jobId:b.jobId ?? null,buildSha256:verified.buildSha256,evidenceSha256:verified.evidenceSha256,
+      rulesetId:verified.rulesetId,sourceCommit:verified.sourceCommit ?? null,
+      completedBy:isId(verified.completedBy)?verified.completedBy:null,
+      kind:isId(verified.kind)?verified.kind:"VERIFIED_RUNNER_RESULT",
+      ...(blueprint ? {...blueprint,compilerEvidenceId:v.blueprint.id} : {})};
+    const id=record("BUILD",verified.buildSha256,evidence);
+    v.build={...evidence,id,by:ctx.actor.userId};
+    if (v.reworkCause==="QUALITY") version.completed_reworks++;
+    return advance("QUALITY_PENDING",{evidenceId:id,buildSha256:evidence.buildSha256});
+  }
+  if (action === "production.quality") {
+    role(ctx,"reviewer");
+    ready(ctx,row,"QUALITY_PENDING");
+    independent(ctx,row.coder_id,v.graybox.by,v.ledger.by,v.build.by,v.build.completedBy,v.blueprint?.recordedBy);
+    if (b.buildSha256!==v.build.buildSha256 || b.rulesetId!==v.ledger.rulesetId) {
+      ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","签发对象不是同一版本构建和规则",409);
+    }
+    const assessment = readQuality(b.assessment,v.ledger,ctx.fail);
+    const verdict = assessment.kind==="INFRA_FAILURE" ? "RETRY_INFRA" :
+      assessment.pass ? "PASS" : version.completed_reworks>=2 ? "KILL_QUALITY" : "REWORK";
+    const id=record("QUALITY",assessment.evidenceSha256,
+      {assessment,verdict,versionId:version.id,buildSha256:b.buildSha256,rulesetId:b.rulesetId,
+        compilerEvidenceId:v.build.compilerEvidenceId ?? null,
+        completedReworks:version.completed_reworks});
+    v.quality={id,verdict,assessment,by:ctx.actor.userId,buildSha256:b.buildSha256,rulesetId:b.rulesetId,
+      compilerEvidenceId:v.build.compilerEvidenceId ?? null};
+    if (verdict==="RETRY_INFRA") v.infraFailures++;
+    const next={
+      RETRY_INFRA:v.infraFailures>=3?"NEEDS_ATTENTION":"QUALITY_PENDING",
+      PASS:"WAITING_PLAYTEST",REWORK:"REWORK_REQUIRED",KILL_QUALITY:"KILLED_QUALITY",
+    }[verdict];
+    return advance(next,{qualityId:id,verdict});
+  }
+  if (action === "production.decide") {
+    role(ctx,"owner");
+    ready(ctx,row,"WAITING_PLAYTEST");
+    const states={SELF_USE:"APPROVED_SELF",LISTING:"APPROVED_LISTING",REWORK:"REWORK_QUEUED",KILL:"ARCHIVED_KILLED"};
+    validation(ctx,typeof b.decision==="string" && Object.hasOwn(states,b.decision) && isText(b.reason),
+      "需要人工决策与理由");
+    if (b.qualityId!==v.quality.id || b.buildSha256!==v.build.buildSha256 ||
+        b.rulesetId!==v.ledger.rulesetId || v.quality.verdict!=="PASS") {
+      ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","人工审批必须绑定本版本同包通过裁决",409);
+    }
+    if (b.decision==="LISTING" && v.quality.assessment.total<85) {
+      ctx.fail("PRODUCTION_LISTING_QUALITY","挂牌要求同版本总分至少 85",409);
+    }
+    if (b.decision==="LISTING" && v.ledger.qualityScope==="INTERNAL_H5") {
+      ctx.fail("PRODUCTION_LISTING_SCOPE","内部 H5 终评只放行内部试玩或自用，不授权挂牌",409);
+    }
+    if (b.decision==="SELF_USE") validation(ctx,isId(b.subjectId),"自用批准必须指定主体");
+    v.decision={id:randomUUID(),decision:b.decision,reason:b.reason.trim(),qualityId:b.qualityId,
+      buildSha256:b.buildSha256,rulesetId:b.rulesetId,by:ctx.actor.userId,at:when,
+      subjectId:b.decision==="SELF_USE"?b.subjectId:null,ownerEpoch:row.owner_epoch};
+    record("HUMAN_DECISION",v.decision.id,v.decision);
+    return advance(states[b.decision],{approvalId:v.decision.id,decision:b.decision});
+  }
+  if (action === "production.start_rework") {
+    role(ctx,"owner","operator");
+    ready(ctx,row,"REWORK_REQUIRED","REWORK_QUEUED");
+    validation(ctx,isText(b.changeNote),"整改需要说明");
+    const isQuality = row.state==="REWORK_REQUIRED";
+    const nextVersion={
+      id:randomUUID(),project_id:row.id,tenant_id:row.tenant_id,version_number:version.version_number+1,
+      parent_id:version.id,completed_reworks:isQuality?version.completed_reworks:0,created_at:when,
+    };
+    const nextPayload=newPayload(isQuality?"QUALITY":"HUMAN",b.changeNote.trim());
+    insertVersion(ctx.db,nextVersion,nextPayload);
+    return write(ctx,previous,nextVersion,nextPayload,first,action,{fromVersionId:version.id,cause:nextPayload.reworkCause});
+  }
+  throw new Error("unreachable production dispatch");
+}
+
+/** Trusted marketplace caller only. Caller must CAS the order and this transfer in one transaction. */
+export function transferProject(db, args) {
+  const {projectId,fromTenantId,toTenantId,expectedOwnerEpoch,expectedRevision,versionId,buildSha256,orderId,now}=args;
+  const row=db.prepare("SELECT * FROM gf_prod_projects WHERE id=? AND tenant_id=?").get(projectId,fromTenantId);
+  if (!row) wrong("PRODUCTION_NOT_FOUND","找不到可交割项目",404);
+  const current=versionRow(db,row.version_id), trusted=readProject(row,current);
+  if (!isId(toTenantId) || !isId(orderId) || fromTenantId===toTenantId ||
+      trusted.state!=="APPROVED_LISTING" || trusted.qualityStatus!=="PASS" || trusted.qualityScope!=="COMMERCIAL_REVIEW" || trusted.qualityTotal<85 ||
+      trusted.decision!=="LISTING" || trusted.ownerEpoch!==expectedOwnerEpoch || trusted.revision!==expectedRevision ||
+      trusted.versionId!==versionId || trusted.buildSha256!==buildSha256) {
+    wrong("PRODUCTION_TRANSFER_CONFLICT","项目已变化，不能依据旧挂牌清单换主");
+  }
+  const when=nowISO(now);
+  const updated=db.prepare(`UPDATE gf_prod_projects SET tenant_id=?,owner_epoch=owner_epoch+1,
+    revision=revision+1,state='TRANSFERRED',updated_at=? WHERE id=? AND tenant_id=? AND owner_epoch=? AND revision=?`)
+    .run(toTenantId,when,projectId,fromTenantId,expectedOwnerEpoch,expectedRevision);
+  if (updated.changes!==1) wrong("PRODUCTION_TRANSFER_CONFLICT","换主发生冲突");
+  const moved={...row,tenant_id:toTenantId,owner_epoch:row.owner_epoch+1,revision:row.revision+1,
+    state:"TRANSFERRED",updated_at:when};
+  addEvent(db,moved,"marketplace","production.transferred",{orderId,buildSha256,ownerEpoch:moved.owner_epoch},when);
+  return readProject(moved,current);
+}

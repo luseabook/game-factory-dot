@@ -1,0 +1,10 @@
+.factory/
+node_modules/
+coverage/
+test-results/
+playwright-report/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.DS_Store
+build/

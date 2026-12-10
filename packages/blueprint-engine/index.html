@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>Game Factory · 规则灰盒</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./game.js"></script>
+</head>
+<body>
+  <main>
+    <header><span class="mark">GAME FACTORY</span><span class="badge">规则灰盒</span></header>
+    <section aria-labelledby="game-title">
+      <p class="eyebrow" id="family"></p>
+      <h1 id="game-title"></h1>
+      <p id="instructions"></p>
+    </section>
+    <section class="machine" aria-label="试玩台">
+      <div class="machine-top"><span id="round"></span><span id="resources"></span></div>
+      <canvas id="board" width="600" height="335" role="img" aria-label="游戏图示"></canvas>
+      <p id="round-description"></p>
+      <button id="start" type="button" data-testid="blueprint-start">开始试玩</button>
+      <div class="targets" id="options" aria-label="本轮动作" hidden></div>
+      <section id="result" data-testid="blueprint-result" role="status" hidden>
+        <h2 id="result-title"></h2><p id="result-score"></p>
+      </section>
+    </section>
+    <footer><span>固定种子 <span id="seed"></span></span><span id="ruleset"></span></footer>
+  </main>
+</body>
+</html>
