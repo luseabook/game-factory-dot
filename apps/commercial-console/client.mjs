@@ -155,7 +155,9 @@ export async function decodeForm(form,spec) {
       if(f.as==='array'?!Array.isArray(decoded):!isRecord(decoded))throw new Error(f.label+'的 JSON 类型不正确。');
       values[f.key]=decoded;
     }else{
-      if(spec.id==='art.register'&&values.base64&&['filename','sha256'].includes(f.key))throw new Error('上传文件时，请将网关文件名和摘要留空。');
+      if(spec.id==='production.graybox'&&Boolean(values.proof)===Boolean(values.automatedEvidenceId))
+    throw new Error('请选择一项：自动灰盒证据，或人工灰盒证据。');
+  if(spec.id==='art.register'&&values.base64&&['filename','sha256'].includes(f.key))throw new Error('上传文件时，请将网关文件名和摘要留空。');
       values[f.key]=value;
     }
   }

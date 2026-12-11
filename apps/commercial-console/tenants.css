@@ -1,0 +1,49 @@
+.tenant-console{display:grid;gap:16px;min-inline-size:0}
+.tenant-console-content{display:grid;gap:24px;min-inline-size:0}
+.tenant-console h2,.tenant-console h3{margin:0;font-weight:650}
+.tenant-console h2{font-size:clamp(21px,3vw,27px);letter-spacing:-.02em}
+.tenant-console h3{font-size:17px;line-height:1.3}
+.tenant-console p{max-inline-size:62ch;overflow-wrap:anywhere}
+.tenant-console :is(.tenant-help,.tenant-empty),#tenant-enrollment .tenant-console-content>p{color:var(--muted)}
+.tenant-console .tenant-help{margin-block:6px 12px}
+.tenant-console .tenant-feedback:empty{display:none}
+.tenant-feedback{font-size:14px;color:var(--text)}
+.tenant-feedback[data-kind=error]{color:var(--danger)}
+.tenant-feedback[data-kind=warning]{color:var(--warning)}
+.tenant-feedback[data-kind=success]{color:var(--good)}
+.tenant-form-feedback{flex-basis:100%;color:var(--danger);font-size:14px}
+.tenant-form-feedback:empty{display:none}
+.tenant-actions,.tenant-console form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-inline-size:0}
+.tenant-console form{align-items:flex-end;gap:12px}
+.tenant-console form label{display:grid;gap:4px;min-inline-size:0;margin:0}
+.tenant-console input,.tenant-console select{inline-size:100%;max-inline-size:100%;min-block-size:44px}
+.tenant-console .button{min-block-size:44px}
+.tenant-console .button[aria-disabled=true]{opacity:.67;cursor:progress}
+.tenant-section{border-block-start:1px solid var(--line);padding-block-start:16px;min-inline-size:0}
+.tenant-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:8px 16px;margin:0 0 12px}
+.tenant-facts dt,.tenant-record-label span{color:var(--muted);font-size:13px}
+.tenant-facts dd,.tenant-record-label :is(strong,span){display:block;margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.tenant-record-label strong{font-weight:620}
+.tenant-records{display:grid;list-style:none;padding:0;margin:8px 0 0}
+.tenant-records li{border-block-end:1px solid var(--line);padding:10px 0;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-inline-size:0}
+.tenant-records li:last-child{border:0}
+.tenant-record-label{flex:1 1 116px;min-inline-size:0}
+.tenant-record-state{color:var(--muted);font-size:13px}
+.tenant-record-state[data-state=pending]{color:var(--warning)}
+.tenant-record-actions select{inline-size:auto}
+.tenant-console .tenant-risk{color:var(--danger)}
+.tenant-secret{display:grid;padding:14px 16px;gap:8px;background:var(--panel-2);border-radius:var(--radius-sm);min-inline-size:0}
+.tenant-secret input{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;max-inline-size:48ch}
+.tenant-secret-actions{align-items:stretch}
+.tenant-secret-actions .primary{margin-inline-start:0}
+#tenant-enrollment[data-one-time] .tenant-console-content{display:none}
+#tenant-workspace[data-one-time] .tenant-form .primary{background:var(--panel);color:var(--text);border-color:var(--control-line)}
+.tenant-dialog{inline-size:min(95vw,440px);max-block-size:calc(100dvh - 24px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:var(--radius-md);box-shadow:0 16px 52px rgb(0 0 0 / .28);padding:clamp(16px,4vw,24px)}
+.tenant-dialog[open]{display:grid;gap:12px}
+.tenant-dialog::backdrop{background:rgb(10 15 25 / .55)}
+.tenant-dialog-actions{justify-content:flex-end}
+.tenant-dialog .tenant-destructive{background:var(--panel);color:var(--danger);border-color:var(--danger);font-weight:650}
+@media(hover:hover){.tenant-dialog .tenant-destructive:hover{background:var(--panel-2)}}
+.tenant-dialog .tenant-destructive:active{background:var(--panel-2)}
+@media(max-width:540px){.tenant-console form label{flex:1 1 100%}.tenant-record-actions{justify-content:flex-start}}
+@media(prefers-reduced-motion:reduce){.tenant-console *{scroll-behavior:auto;transition:none;animation:none}}

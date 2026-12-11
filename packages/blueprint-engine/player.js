@@ -9,6 +9,16 @@ const crateGame=gameBlueprint.family==='crate-push';
 const memoryGame=gameBlueprint.family==='sequence-memory';
 const colors={ink:'#0e1b20',lane:'#264049',route:'#41606b',text:'#a6bdc3',teal:'#a8e7be',hot:'#ffc28f'};
 const memoryColors={amber:'#ffd090',jade:'#a8e7be',azure:'#9bd6fd',violet:'#d2b7ee'};
+const keyMap=dodge?{ArrowLeft:'left',ArrowDown:'stay',ArrowRight:'right','1':'left','2':'stay','3':'right'}:
+  crateGame?{ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down'}:
+  memoryGame?{'1':'amber','2':'jade','3':'azure','4':'violet'}:
+  {ArrowLeft:'direct',ArrowRight:'detour','1':'direct','2':'detour'};
+const keyGlyph={ArrowLeft:'←',ArrowRight:'→',ArrowUp:'↑',ArrowDown:'↓'};
+const feedback={
+  collected:'success',delivered:'success','shielded-delivery':'success','crate-docked':'success','memory-round':'success','memory-hit':'success',
+  collision:'failure',blocked:'failure','memory-miss':'failure',
+  edge:'warning','low-energy':'warning','crate-blocked':'warning',
+};
 const labels={left:'左移',stay:'保持',right:'右移',up:'上移',down:'下移',direct:'直达 · 2',detour:'绕行 · 4',
   begin:'隐藏后开始复现',amber:'琥珀',jade:'翡翠',azure:'天蓝',violet:'紫罗兰'};
 const eventNames={collision:'撞上扰流，损失一格完整度',collected:'已收集一枚光点',edge:'已到边缘',clear:'平稳通过',
@@ -182,7 +192,13 @@ function render() {
     crateGame?`入仓 ${state.docked}/${state.target}`:memoryGame?`容错 ${state.mistakesLeft} · 已记 ${state.remembered}`:
       `电量 ${state.energy} · 投递 ${state.delivered}/${state.target}`;
   const offer=describeOffer();
-  node('round-description').textContent=state.outcome?`${eventNames[state.outcome]}。${offer}`:offer;
+  const description=node('round-description');
+  description.dataset.feedback=feedback[state.outcome]??'neutral';
+  if(state.outcome&&state.outcome!=='memory-begin'){
+    const event=document.createElement('span');
+    event.className='turn-feedback';event.textContent=`${eventNames[state.outcome]}。`;
+    description.replaceChildren(event,offer);
+  } else description.textContent=offer;
   let canvasDescription=offer;
   if(crateGame){
     const pos=i=>`(${i%state.width+1},${Math.floor(i/state.width)+1})`;
@@ -204,7 +220,7 @@ function render() {
     result.dataset.won=String(state.won); result.dataset.score=String(state.score);
     result.dataset.turn=String(state.turn);
     node('result-title').textContent=state.won?'任务完成':'任务未达成';
-    node('result-score').textContent=`得分 ${state.score} · 本地规则结果`;
+    node('result-score').textContent=`本局得分 ${state.score}`;
   } else {
     delete result.dataset.won; delete result.dataset.score; delete result.dataset.turn;
   }
@@ -220,6 +236,18 @@ function renderCampaign() {
   growth.dataset.boostUnlocked=String(progress.save.boost);growth.dataset.boost=progress.boost;
   const statusLabel={locked:'未装备',ready:'可使用',armed:'已装填',spent:'本关已用'};
   growth.textContent=`护罩：${statusLabel[progress.shield]} · ${boostName}：${statusLabel[progress.boost]}`;
+  const saveStatus=node('campaign-save-state');
+  saveStatus.textContent=progress.save.attempts===0?'新存档 · 尚未结算':
+    `结算 ${progress.save.attempts} 轮 · 完整通关 ${progress.save.clears} 轮`;
+  const track=node('campaign-track');
+  for(let i=0;i<track.children.length;i++){
+    const marker=track.children[i];
+    const reached=i===progress.index,passed=i<progress.wins;
+    const phase=passed?'won':reached?(progress.status==='failed'?'failed':'current'):'upcoming';
+    marker.dataset.state=phase;
+    if(reached)marker.setAttribute('aria-current','step');else marker.removeAttribute('aria-current');
+    marker.firstChild.textContent=`第 ${i+1} 关 · ${{won:'已过关',failed:'未过关',current:'当前关卡',upcoming:'未开始'}[phase]}`;
+  }
   const messages={'buy-shield':'已用 3 枚航币解锁护罩，从下一轮起每关可'+shieldEffect+'。',
     'buy-boost':'已用 3 枚航币解锁'+boostName+'，从下一轮起每关可'+boostEffect+'。',
     'shield-armed':'护罩已装填，可'+shieldEffect+'。','shield-used':'护罩已消耗，本关不能再用。',
@@ -243,7 +271,7 @@ function renderCampaign() {
 }
 function applyCampaignAction(action,userGesture=false) {
   if(!campaignLegalActions(playedCampaign,campaignState).includes(action))return;
-  const old=campaignState,oldLevel=state;
+  const old=campaignState,oldLevel=state,focused=document.activeElement;
   campaignState=stepCampaign(playedCampaign,old,action);
   setCampaignView();render();
   if(['complete','failed'].includes(campaignState.status)&&campaignState.save!==old.save)writeSave();
@@ -258,21 +286,44 @@ function applyCampaignAction(action,userGesture=false) {
     const focus=nextStatus==='ready'?start:nextStatus==='playing'?controls.querySelector('button:not([hidden])'):
       nextStatus==='between'?campaignButtons.advance:campaignButtons.replay;
     focus?.focus({preventScroll:true});
+  } else if(focused?.hidden){
+    const focus=nextStatus==='playing'?controls.querySelector('button:not([hidden])'):
+      node('campaign-summary').querySelector('.targets button:not([hidden])')??campaignButtons.replay;
+    focus?.focus({preventScroll:true});
   }
 }
 function choose(action,userGesture=false) {
   if (!started||state.completed||!legalBlueprintActions(gameBlueprint,state).includes(action)) return;
   if(playedCampaign){applyCampaignAction(action,userGesture);return;}
-  const previous=state;
+  const previous=state,focused=document.activeElement;
   state=applyInput(gameBlueprint,state,action); render();
   const cue=blueprintCueForOutcome(previous,state);
   if(userGesture&&cue)void audio.applyGesture(cue);
-  if (state.completed) start.focus({preventScroll:true});
+  if (state.completed)start.focus({preventScroll:true});
+  else if(focused?.hidden&&controls.contains(focused))controls.querySelector('button:not([hidden])')?.focus({preventScroll:true});
 }
 for (const action of gameActions) {
   const button=document.createElement('button');
-  button.type='button';button.dataset.action=action;button.textContent=labels[action];button.dataset.testid='action-'+action;
-  if(memoryColors[action])button.dataset.color=action;
+  button.type='button';button.dataset.action=action;button.dataset.testid='action-'+action;
+  button.className='action-option';
+  const name=document.createElement('span');
+  if(memoryColors[action]){
+    button.dataset.color=action;name.className='color-label';
+    const swatch=document.createElement('span');
+    swatch.className='action-color';swatch.setAttribute('aria-hidden','true');
+    name.append(swatch);
+  }
+  const cost={direct:2,detour:4}[action];
+  name.append(cost?labels[action].split(' · ')[0]:labels[action]);
+  button.append(name);
+  const keys=Object.keys(keyMap).filter(key=>keyMap[key]===action);
+  if(keys.length||cost){
+    const hint=document.createElement('span');
+    hint.className='action-key';
+    hint.textContent=[cost?cost+' 电量':'',keys.map(key=>keyGlyph[key]??key).join(' / ')].filter(Boolean).join(' · ');
+    button.append(hint);
+    if(keys.length)button.setAttribute('aria-keyshortcuts',keys.join(' '));
+  }
   button.addEventListener('click',event=>choose(action,event.isTrusted)); controls.append(button);
 }
 function restart(play) {
@@ -289,17 +340,22 @@ start.addEventListener('click',event=>{
 });
 document.addEventListener('keydown',e=>{
   if (e.altKey||e.ctrlKey||e.metaKey||e.repeat||!started||state.completed) return;
-  if(e.target?.tagName==='INPUT')return;
-  const map=dodge?{ArrowLeft:'left',ArrowDown:'stay',ArrowRight:'right','1':'left','2':'stay','3':'right'}:
-    crateGame?{ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down'}:
-    memoryGame?{'1':'amber','2':'jade','3':'azure','4':'violet'}:
-    {ArrowLeft:'direct',ArrowRight:'detour','1':'direct','2':'detour'};
-  if (map[e.key]) {e.preventDefault();choose(map[e.key],e.isTrusted);}
+  if(e.target?.closest?.('input, .play-settings, #board-coordinate-detail'))return;
+  if(!Object.hasOwn(keyMap,e.key)||!legalBlueprintActions(gameBlueprint,state).includes(keyMap[e.key]))return;
+  e.preventDefault();choose(keyMap[e.key],e.isTrusted);
 });
 document.title=(playedCampaign?.title??gameBlueprint.title)+' · Game Factory';
 node('game-title').textContent=playedCampaign?.title??gameBlueprint.title;
 if(playedCampaign){
   node('campaign-panel').hidden=false;
+  node('campaign-notes').hidden=false;
+  node('play-mode').textContent='无广告战役';
+  for(const level of playedCampaign.levels){
+    const marker=document.createElement('li');
+    const label=document.createElement('span');
+    label.className='a11y';marker.append(label);
+    node('campaign-track').append(marker);
+  }
   node('campaign-unlock').textContent='用 3 枚航币解锁护罩';
   node('campaign-unlock').title=shieldEffect;
   node('campaign-unlock-boost').textContent='用 3 枚航币解锁'+boostName;
@@ -307,20 +363,27 @@ if(playedCampaign){
   node('campaign-use-boost').textContent='使用'+boostName;
   node('campaign-use-boost').title=boostEffect;
 }
-node('family').textContent=dodge?'01 · 移动收集 / DODGE & COLLECT':crateGame?'03 · 网格推箱 / CRATE PUSH':
-  memoryGame?'04 · 序列回忆 / SEQUENCE MEMORY':'02 · 路线权衡 / ROUTE CHOICE';
+node('family').textContent=dodge?'移动收集':crateGame?'网格推箱':memoryGame?'序列回忆':'路线权衡';
+node('keyboard-help').textContent=dodge?'键盘：← 左移，↓ 保持，→ 右移，也可用 1–3。':
+  crateGame?'键盘：方向键移动，按 Tab 在控件间切换。':memoryGame?'键盘：隐藏灯序后，用 1–4 选择颜色。':
+  '键盘：← 直达，→ 绕行，也可用 1 和 2。';
 node('instructions').textContent=dodge?'每回合至多横移一道，躲开扰流，优先收集光点。':crateGame?'走到箱子侧边推动它，不可拖拉；移动用尽前让所有箱子入仓。':
   memoryGame?'记住展示的灯序后，按下隐藏并复现，容错用尽则结束。':'直达省电，绕行避障；在回合结束前完成目标投递。';
 function showSeed() {node('seed').textContent=String(currentSeed);node('seed-input').value=String(currentSeed);}
 node('board-coordinate-detail').hidden=!crateGame;
 node('seed-form').addEventListener('submit',event=>{
   event.preventDefault();
-  const seed=parseSeed(node('seed-input').value);
-  if(seed===null){node('seed-status').textContent='种子须为 0 至 4294967295 的整数。';return;}
+  const field=node('seed-input'),status=node('seed-status'),seed=parseSeed(field.value);
+  if(seed===null){
+    field.setAttribute('aria-invalid','true');
+    status.dataset.invalid='true';status.textContent='种子须为 0 至 4294967295 的整数。';
+    return;
+  }
+  field.removeAttribute('aria-invalid');delete status.dataset.invalid;
   if(playedCampaign){
-    seedOverride=seed;resetCampaignView();render();node('seed-status').textContent='已应用种子，载入此种子的独立成长记录。';
+    seedOverride=seed;resetCampaignView();render();status.textContent='已应用种子，载入此种子的独立成长记录。';start.focus({preventScroll:true});
   } else {
-    currentSeed=seed;showSeed();node('seed-status').textContent='已应用种子并重置试玩。';restart(false);
+    currentSeed=seed;showSeed();status.textContent='已应用种子并重置试玩。';restart(false);
   }
 });
 if(bootSeed!==null&&parseSeed(bootSeed)===null)node('seed-status').textContent='链接中的种子无效，已用默认种子。';

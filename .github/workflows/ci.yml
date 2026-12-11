@@ -31,6 +31,9 @@ jobs:
       FACTORY_AUTOQA_FAMILIES: route-choice,dodge-collect,crate-push,sequence-memory
       FACTORY_AUTOQA_AUDIO: '1'
       FACTORY_CAMPAIGN_BROWSER: '1'
+      FACTORY_STOREFRONT_BROWSER: '1'
+      FACTORY_TENANT_BROWSER: '1'
+      FACTORY_PROJECT_WORKFLOW_AUDIO: '1'
     steps:
       - name: Check out exact commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -52,8 +55,16 @@ jobs:
           printf 'FACTORY_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
       - name: Run browser-enabled tests, PCM checks and HTTP acceptance
         run: npm test
+      - name: Check UI standard across five viewports and themes
+        run: npm run test:ui-standard
+      - name: Verify signed H5 touch layouts
+        run: node packages/blueprint-engine/browser-layout-smoke.mjs
       - name: Exercise actual commercial workbench
         run: npm run test:extensions-browser
+      - name: Exercise project details and signed evidence review
+        run: node apps/commercial-console/project-workflow-browser-smoke.mjs
+      - name: Exercise tenant-scoped operations dashboard in Chromium
+        run: node packages/commercial-ops/browser-smoke.mjs
       - name: Verify signed promoted art package in real Chromium
         run: node packages/commercial-assembly/promotion-browser-smoke.mjs
       - name: Verify assembled zero-ad campaign and independent review gate

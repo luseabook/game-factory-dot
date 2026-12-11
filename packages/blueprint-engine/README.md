@@ -81,3 +81,22 @@ The browser smoke serves only the exact signed files, uses touch controls,
 checks the first clear, both purchases and reload persistence, compares the
 same fixed first-level route with and without growth, and completes a second
 run. It certifies neither market performance nor human behavior.
+
+### Player presentation checks
+
+The signed player follows the browser's light/dark and reduced-motion settings.
+Game choices show their independent keyboard shortcuts without favouring an
+answer. The progress strip and save note distinguish the current level from
+cleared levels and a clean campaign from a settled run. Rules and audio remain
+separate from presentation; rebuilding after any UI change creates a different
+signed build digest and does not amend already released files.
+
+```sh
+FACTORY_BROWSER_EXECUTABLE=/path/to/chromium node packages/blueprint-engine/browser-layout-smoke.mjs
+```
+
+Optionally set `FACTORY_H5_SCREENSHOTS` to a local output directory. The smoke
+checks real signed bytes at 320, 390, 768, 1280 and 1440 px, 200% CSS zoom, both
+color schemes, focus, mobile hit targets, contrast and the seed error/recovery
+path. Use `browser-smoke.mjs`, `browser-campaign-smoke.mjs` and
+`browser-audio-smoke.mjs` for full play, progression and audio regressions.

@@ -74,9 +74,10 @@ try {
     assert.ok(actions.findLast(a=>a.action===id)?.key,'commercial writes require a stable business key');
     return response.json();
   }
-  await page.goto(origin+'/commercial/');
+  await page.goto(origin+'/commercial/#production');
   await page.getByText('商业预生产',{exact:true}).waitFor();
   await signIn(token);
+  if(!(await page.locator('#account-summary').isVisible()))await page.locator('.account-panel summary').click();
   await page.locator('#account-summary').getByText('租户 fixture-tenant',{exact:false}).waitFor();
   await command('production.intake');
   await field('batchId','browser-fixture-batch');
@@ -86,7 +87,12 @@ try {
   assert.equal(result.project.candidateId,'candidate-b');
   await page.locator('#records').getByText('折光航道',{exact:true}).first().waitFor();
 
-  await page.locator('[data-pane="billing"]').click();
+  const jump=async pane=>{
+    const menu=page.locator('#menu-toggle');
+    if(await menu.isVisible()&&await menu.getAttribute('aria-expanded')!=='true')await menu.click();
+    await page.locator('[data-pane="'+pane+'"]').click();
+  };
+  await jump('billing');
   await command('billing.credit');
   await field('amount','30');await field('reference','browser-test-credit');
   const credited=await reviewAndSubmit('billing.credit');
@@ -101,12 +107,12 @@ try {
 
   const saveDir=process.env.FACTORY_SCREENSHOTS;
   if(saveDir){await mkdir(saveDir,{recursive:true});await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:resolve(saveDir,'commercial-console.png'),fullPage:true});}
-  await page.locator('[data-pane="market"]').click();
+  await jump('market');
   assert.ok(await page.locator('#command-select option[value="market.publish"]').isDisabled(),'market writes gated off without authority');
   await page.locator('#logout').click();
   await page.locator('#login').waitFor();
   assert.equal(await page.evaluate(()=>sessionStorage.getItem('game-factory:commercial-token')),null);
-  await page.locator('[data-pane="production"]').click();await signIn(second);
+  await jump('production');await signIn(second);
   await page.locator('#records').getByText('获准的内置原型',{exact:true}).waitFor();
   await command('production.get');
   await field('projectId',result.project.id);

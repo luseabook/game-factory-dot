@@ -9,7 +9,7 @@ const ui = {
 const labels = {
   GRAYBOX_SELECTED: ['已锁定候选', 'good'], BUILD_READY: ['已构建，待采证', 'warn'],
   GRAYBOX_FAILED: ['灰盒未过', 'danger'], RETRY_INFRA: ['采证失败，待重试', 'warn'],
-  READY_FOR_PLAYTEST: ['待试玩裁决', 'good'], APPROVED_PROTOTYPE: ['同意继续原型', 'good'],
+  READY_FOR_PLAYTEST: ['待试玩裁决', 'warn'], APPROVED_PROTOTYPE: ['同意继续原型', 'good'],
   REWORK_REQUESTED: ['要求返工', 'warn'], REJECTED: ['已淘汰', 'danger']
 };
 const events = {
@@ -27,6 +27,8 @@ const reasons = {
   TEMPLATE_BLOCKED: '机制缺少差异', TEMPLATE_PENDING: '待机制复核', TOTAL_BELOW_MINIMUM: '总分未达 85',
   MICRO_BELOW_MINIMUM: '微操未达 16'
 };
+const eventFacts={batchId:'批次',candidateId:'候选',selectedId:'锁定候选',buildSha256:'构建 SHA-256',rulesetId:'规则版本',
+  evidenceId:'证据编号',decision:'裁决',reason:'依据',scenario:'情境',action:'操作',won:'通过',kind:'制品类型',scope:'范围',status:'状态'};
 const esc = v => String(v ?? '').replace(/[&<>"']/g, x => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[x]);
 const icon = id => `<svg aria-hidden="true"><use href="#i-${id}"/></svg>`;
 const short = s => s ? String(s).slice(0, 12) : '未登记';
@@ -42,15 +44,19 @@ const time = t => {
     new Intl.DateTimeFormat('zh-CN', {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(d);
 };
 
-function notice(message, kind = 'info') {
-  ui.notice = message ? { message, kind } : null;
-  const elm = $('notice'); elm.hidden = !message; elm.dataset.kind = kind; elm.textContent = message || '';
+function notice(message, kind = 'info', destination) {
+  const scope=destination??($('confirmation').open?'confirmation':$('drawer').open?'drawer':'global');
+  ui.notice=message?{message,kind,scope}:null;
   renderDialogNote();
 }
 function renderDialogNote() {
-  for(const id of ['drawer-message','confirmation-message','intake-message']) {
+  let scope=ui.notice?.scope;
+  if(scope==='confirmation'&&!$('confirmation').open)scope='drawer';
+  if(scope==='drawer'&&!$('drawer').open)scope='global';
+  for(const [id,target] of [['notice','global'],['drawer-message','drawer'],['confirmation-message','confirmation'],['intake-message','intake']]) {
     const elm=$(id); if(!elm) continue;
-    elm.hidden=!ui.notice; elm.dataset.kind=ui.notice?.kind||'info'; elm.textContent=ui.notice?.message||'';
+    const shown=ui.notice&&scope===target;
+    elm.hidden=!shown; elm.dataset.kind=ui.notice?.kind||'info'; elm.textContent=shown?ui.notice.message:'';
   }
 }
 function connection(text, kind) {
@@ -86,7 +92,7 @@ async function refresh({clear=false} = {}) {
     connection(ui.state?'离线 · 显示上次状态':'连接失败','error');
     if(!ui.state) {
       $('projects').innerHTML=empty('无法加载项目，点击右上角刷新重试。');
-      $('events').innerHTML=empty('活动暂不可用。'); $('stats').innerHTML='';
+      $('events').innerHTML=empty('活动暂不可用。'); $('stats').innerHTML=''; $('stats').setAttribute('aria-busy','false');
       $('project-count').textContent='未连接';
     }
     if(clear || !ui.notice) notice(error.message || '状态读取失败。','error');
@@ -98,8 +104,9 @@ function render() {
   if (!ui.state) return;
   const projects=list(ui.state.projects), batches=list(ui.state.batches);
   const due=projects.filter(p=>p.state==='READY_FOR_PLAYTEST').length;
-  const metric=(n,title,sub)=>`<article class="metric"><h3>${title}</h3><strong>${n}</strong><p>${sub}</p></article>`;
-  $('stats').innerHTML=metric(batches.length,'立项批次','完整候选与筛选回执')+metric(projects.length,'锁定项目','进入灰盒的候选')+metric(due,'待试玩裁决','只统计服务端已放行');
+  const metric=(n,title)=>`<div class="metric"><dt>${title}</dt><dd>${n}</dd></div>`;
+  $('stats').innerHTML=`<dl>${metric(batches.length,'立项批次')}${metric(projects.length,'锁定项目')}${metric(due,'待试玩裁决')}</dl>`;
+  $('stats').setAttribute('aria-busy','false');
   $('project-count').textContent=`${projects.length} 个项目`;
   const leaving=document.activeElement?.closest('[data-project]')?.dataset.project;
   $('projects').innerHTML=projects.length ? `<ul class="overview-list">${projects.map(p=>{
@@ -130,7 +137,7 @@ function renderBatches(batches) {
         <td>${esc(x.total??'—')}</td><td>${esc(x.micro??candidate.scores?.micro??'—')}</td><td>${esc(decision)}${reason? `<small>${esc(reason)}</small>`:''}</td></tr>`;
     });
     const resultBadge=result.selectedId?badge('已锁定一个','good'):result.status==='NO_WINNER'?badge('本批无胜者','warn'):badge('等待结果');
-    return `<details ${attrs('data-batch',batch.id)} ${open.has(String(batch.id))||(!open.size&&index===0)?'open':''}><summary>批次 <code>${esc(short(batch.id))}</code> ${resultBadge}</summary>
+    return `<details ${attrs('data-batch',batch.id)} ${open.has(String(batch.id))||(!open.size&&index===0)?'open':''}><summary>批次 <code>${esc(batch.id)}</code> ${resultBadge}</summary>
       <div class="table-wrap"><table class="scored"><thead><tr><th>候选</th><th>总分</th><th>微操</th><th>结果</th></tr></thead><tbody>${props.join('')}</tbody></table></div></details>`;
   }).join('')}`;
 }
@@ -142,9 +149,15 @@ function renderEvents(logs) {
   }).slice(0,30);
   $('events').innerHTML=rows.length?`<ol class="timeline">${rows.map(e=>{
     const raw = e.detail;
-    const desc=typeof raw==='string'?raw:raw&&typeof raw==='object'?JSON.stringify(raw):'';
+    const facts=raw&&typeof raw==='object'&&!Array.isArray(raw)?Object.entries(eventFacts).flatMap(([key,label])=>{
+      const value=raw[key];
+      const display=typeof value==='boolean'?(value?'是':'否'):typeof value==='number'&&Number.isFinite(value)?String(value):
+        typeof value==='string'?value.trim().slice(0,500):'';
+      return display?[`<div class="detail-row"><dt>${label}</dt><dd>${esc(Object.hasOwn(decisions,display)?decisions[display]:display)}</dd></div>`]:[];
+    }):[];
     return `<li><time ${attrs('datetime',e.at||'')}>${esc(time(e.at))}</time><div><strong>${esc(events[e.type]||e.type||'服务端记录')}</strong>
-      <div class="event-detail">${e.projectId?esc(short(e.projectId))+' · ':''}${esc(desc.slice(0,650))}</div></div></li>`;
+      ${e.projectId?`<p class="event-detail">项目 <code>${esc(e.projectId)}</code></p>`:''}
+      ${facts.length?`<details class="event-proof"><summary>查看回执</summary><dl>${facts.join('')}</dl></details>`:''}</div></li>`;
   }).join('')}</ol>`:empty('当前没有活动记录。提交批次后，这里会显示服务端回执。');
 }
 function sourceLabel(kind) {
@@ -153,7 +166,7 @@ function sourceLabel(kind) {
 function setDraft(candidates,label) {
   ui.draft=candidates; ui.draftLabel=label;
   $('draft-count').textContent=`${candidates.length} / 10`;
-  $('draft').innerHTML=candidates.length?`<p class="hint">${esc(label)}</p><ol>${candidates.map((c,i)=>`<li><span>${String(i+1).padStart(2,'0')}</span><span>${esc(c.title)} · ${esc(sourceLabel(c.source?.kind))}</span></li>`).join('')}</ol>`:'<p class="hint">还没有提案。可载入一组已标注的演示样本。</p>';
+  $('draft').innerHTML=candidates.length?`<p class="hint">${esc(label)}</p><ol>${candidates.map((c,i)=>`<li><span>${String(i+1).padStart(2,'0')}</span><span>${esc(c.title)} · ${esc(sourceLabel(c.source?.kind))}</span></li>`).join('')}</ol>`:'<p class="hint">尚未添加提案。添加 10 项后才能提交。</p>';
   refreshControls();
 }
 
@@ -164,6 +177,7 @@ function openDrawer(id) {
   if(!findProject(id))return;
   ui.active=id; renderDrawer(id);
   if(!$('drawer').open) $('drawer').showModal();
+  renderDialogNote();
   $('close-drawer').focus();
 }
 function renderDrawer(id) {
@@ -205,10 +219,10 @@ function renderDrawer(id) {
         `:'<p>在两个固定情境中分别回放两种动作，比较实际结果。自动采证不等于真人留存。</p>'}
       ${canProbe?action('probe',p.state==='RETRY_INFRA'?'重试采证':'运行对照采证','flask','primary'):''}</section>
     <section class="detail-card"><h3>试玩与人工裁决</h3><p>当前构建的已核验试玩：<strong>${count}</strong> 次。创建链接不算试玩，完成游戏后返回刷新。</p>
-      ${ready?action('play','创建试玩入口','play',link?'':'primary'):''}
-      ${ready&&link?`<p><a ${attrs('href',link)} class="button primary" target="_blank" rel="noopener noreferrer">打开可玩构建${icon('arrow')}</a></p>`:''}
+      ${ready?action('play','创建试玩入口','play',link||count?'':'primary'):''}
+      ${ready&&link?`<p><a ${attrs('href',link)} class="button ${count?'':'primary'}" target="_blank" rel="noopener noreferrer">打开可玩构建${icon('arrow')}</a></p>`:''}
       ${ready&&!count?'<p>至少需要一条绑定当前构建的试玩记录，才可继续原型。</p>':''}
-      ${ready?`<div class="row wrap">${count&&sameBuild&&status==='PASS'?action('continue','继续原型','check'):''}${action('rework','要求返工',null)}${action('reject','淘汰项目',null)}</div>`:''}
+      ${ready?`<div class="row wrap">${count&&sameBuild&&status==='PASS'?action('continue','继续原型','check','primary'):''}${action('rework','要求返工',null)}${action('reject','淘汰项目',null,'ghost')}</div>`:''}
       ${p.decision?`<dl class="details-list">${row('已提交裁决',esc(decisions[p.decision.decision||p.decision.kind||p.decision.value]||p.decision.decision||p.decision.kind||p.decision.value||'已登记'))}${row('依据',esc(p.decision.reason||'未注明'))}</dl>`:''}
     </section>`;
   renderDialogNote();
@@ -220,15 +234,16 @@ async function perform(path,payload,done) {
   if(ui.busy)return;
   ui.busy=true; refreshControls();
   if(ui.active) renderDrawer(ui.active);
-  notice('正在提交，等待服务端确认。');
+  const scope=path==='/api/batches'?'intake':undefined;
+  notice('正在提交，等待服务端确认。','info',scope);
   try {
     const receipt=await api.write(path,payload);
     const message=done(receipt);
-    notice(message);
+    notice(message,'info',scope);
     const fresh=await refresh();
-    if(!fresh)notice(message+' 工作台状态暂未刷新，请稍后重试。','warning');
+    if(!fresh)notice(message+' 工作台状态暂未刷新，请稍后重试。','warning',scope);
   } catch(error) {
-    notice(error.status===409?'状态冲突：'+error.message+' 已尝试读取最新状态。':error.message||'请求失败。','error');
+    notice(error.status===409?'状态冲突：'+error.message+' 已尝试读取最新状态。':error.message||'请求失败。','error',scope);
     if(error.status===409) await refresh();
   } finally {
     ui.busy=false; refreshControls();
@@ -236,23 +251,36 @@ async function perform(path,payload,done) {
   }
 }
 function applyTheme(theme) {
-  const light=theme==='light';
+  const light=theme!=='dark';
   document.documentElement.dataset.theme=light?'light':'dark';
   $('theme').setAttribute('aria-pressed',String(light));
   $('theme').innerHTML=icon(light?'moon':'sun')+`<span>${light?'切到深色':'切到浅色'}</span>`;
 }
-try { applyTheme(localStorage.getItem('game-factory-theme')); } catch { applyTheme('dark'); }
+try { applyTheme(localStorage.getItem('game-factory-theme')); } catch { applyTheme('light'); }
 $('theme').addEventListener('click',()=>{
   const next=document.documentElement.dataset.theme==='light'?'dark':'light';
   applyTheme(next); try{ localStorage.setItem('game-factory-theme',next); }catch{}
 });
 $('refresh').addEventListener('click',()=>refresh({clear:true}));
-document.querySelectorAll('a.nav-link').forEach(a=>a.addEventListener('click',()=>{
+const compactNav=matchMedia('(max-width: 760px)');
+const fitMenu=()=>{ $('workspace-menu').open=!compactNav.matches; };
+compactNav.addEventListener('change',fitMenu);fitMenu();
+document.querySelectorAll('a.nav-link').forEach(a=>a.addEventListener('click',event=>{
+  if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
   document.querySelectorAll('a.nav-link').forEach(x=>x.removeAttribute('aria-current'));
   a.setAttribute('aria-current','location');
+  if(compactNav.matches){
+    const heading=$(({ '#pipeline':'page-title', '#intake':'intake-title', '#activity':'activity-title' })[a.getAttribute('href')]);
+    if(!heading)return;
+    event.preventDefault();
+    if(location.hash!==a.hash)history.pushState(null,'',a.hash);
+    $('workspace-menu').open=false;
+    heading.closest('section')?.scrollIntoView({block:'start'});
+    heading.focus({preventScroll:true});
+  }
 }));
 document.querySelector('[data-jump="intake"]').addEventListener('click',()=>{
-  $('intake').scrollIntoView({block:'start'}); ($('demo').disabled?$('json-input'):$('demo')).focus({preventScroll:true});
+  $('intake').scrollIntoView({block:'start'}); ($('demo').disabled?$('intake-title'):$('demo')).focus({preventScroll:true});
 });
 $('demo').addEventListener('click',async()=>{
   if(ui.busy||api.hasUnfinished('/api/batches'))return;
@@ -260,7 +288,7 @@ $('demo').addEventListener('click',async()=>{
   try {
     const {candidates}=await api.get('/api/demo-candidates');
     setDraft(draftFromText(JSON.stringify(candidates)), '演示批次，仅用于验证产线。');
-  } catch(error) { notice(error.message,'error'); }
+  } catch(error) { notice(error.message,'error','intake'); }
   finally { ui.busy=false; refreshControls(); }
 });
 $('file').addEventListener('change',async event=>{
@@ -269,13 +297,13 @@ $('file').addEventListener('change',async event=>{
   try {
     if(file.size>512000)throw new Error('提案文件请控制在 512 KB 以内。');
     setDraft(draftFromText(await file.text()), '来自文件：'+file.name); notice(null);
-  } catch(error){ notice(error.message,'error'); }
+  } catch(error){ notice(error.message,'error','intake'); }
   finally { event.target.value=''; }
 });
 $('parse').addEventListener('click',()=>{
   if(ui.busy||api.hasUnfinished('/api/batches'))return;
   try {setDraft(draftFromText($('json-input').value),'来自粘贴的提案');notice(null);}
-  catch(error){notice(error.message,'error');}
+  catch(error){notice(error.message,'error','intake');}
 });
 $('clear').addEventListener('click',()=>{if(!ui.busy&&!api.hasUnfinished('/api/batches'))setDraft([],'');});
 $('submit-batch').addEventListener('click',()=>{
@@ -293,6 +321,7 @@ $('close-drawer').addEventListener('click',()=>{if(!ui.busy)$('drawer').close();
 $('drawer').addEventListener('cancel',e=>{if(ui.busy)e.preventDefault();});
 $('drawer').addEventListener('close',()=>{
   const id=ui.active; ui.active=null; if(id)restoreProjectFocus(id);
+  renderDialogNote();
 });
 $('drawer-body').addEventListener('click',e=>{
   const b=e.target.closest('[data-project-action]'); if(!b||ui.busy)return;
@@ -315,12 +344,12 @@ $('drawer-body').addEventListener('click',e=>{
     ui.confirmation={projectId:p.id, revision:p.revision, buildSha256:p.build.sha256, decision};
     $('confirm-title').textContent=decisions[decision];
     $('confirm-info').textContent=`${p.title} · 构建 ${short(p.build.sha256)}。确认后将把决定登记到该构建。`;
-    $('confirmation').showModal(); $('reason').focus();
+    $('confirmation').showModal(); renderDialogNote(); $('reason').focus();
   }
 });
 $('cancel-decision').addEventListener('click',()=>{if(!ui.busy)$('confirmation').close();});
 $('confirmation').addEventListener('cancel',e=>{if(ui.busy)e.preventDefault();});
-$('confirmation').addEventListener('close',()=>{ui.confirmation=null; $('reason').value='';});
+$('confirmation').addEventListener('close',()=>{ui.confirmation=null; $('reason').value=''; renderDialogNote();});
 $('reason').addEventListener('input',()=>$('reason').setCustomValidity(''));
 $('confirm-form').addEventListener('submit',e=>{
   e.preventDefault(); if(!ui.confirmation||ui.busy)return;

@@ -21,6 +21,9 @@ import * as campaign from '../../packages/commercial-campaign/index.mjs';
 import * as assembly from '../../packages/commercial-assembly/index.mjs';
 import * as isolation from '../../packages/commercial-isolation/index.mjs';
 import * as buyerpreview from '../../packages/commercial-buyer-preview/index.mjs';
+import * as storefront from '../../packages/commercial-storefront/index.mjs';
+import * as tenants from '../../packages/commercial-tenants/index.mjs';
+import * as ops from '../../packages/commercial-ops/index.mjs';
 import {createOidcVerifier} from '../../packages/commercial-isolation/identity.mjs';
 import {canon,marketContext} from './authority.mjs';
 import {installStripeBindings,configuredStripe,readStripeEvent} from './stripe.mjs';
@@ -35,7 +38,22 @@ const settings=JSON.parse(readFileSync(path('FACTORY_COMMERCIAL_IDENTITIES','.fa
 const authority=process.env.FACTORY_COMMERCIAL_AUTHORITY?JSON.parse(readFileSync(path('FACTORY_COMMERCIAL_AUTHORITY',''),'utf8')):{};
 const authenticateStatic=base.actorAuthenticator(settings);
 const authenticateOidc=createOidcVerifier(authority.oidc);
-const authenticate=token=>authenticateOidc(token)||authenticateStatic(token);
+const legacyTenantIds=new Set([
+  ...settings.principals.map(p=>p.tenantId),
+  ...(Array.isArray(authority.oidc?.issuers)?authority.oidc.issuers.flatMap(x=>Array.isArray(x.members)?x.members.map(m=>m.tenantId):[]):[])
+]);
+const managedConfig=authority.tenants&&typeof authority.tenants==='object'
+  ? {...authority.tenants,workspaces:(Array.isArray(authority.tenants.workspaces)?authority.tenants.workspaces:[])
+      .filter(x=>x&&!legacyTenantIds.has(x.tenantId))}
+  : {};
+const authenticate=header=>{
+  if(tenants.isManagedAuthorization(header)){
+    const actor=tenants.authenticate(db,header,Date.now(),managedConfig);
+    return actor&&!legacyTenantIds.has(actor.tenantId)?actor:null;
+  }
+  const actor=authenticateOidc(header)||authenticateStatic(header);
+  return actor&&!tenants.isManagedTenant(db,actor.tenantId)?actor:null;
+};
 const signingKey=process.env.FACTORY_BLUEPRINT_KEY_FILE?createPrivateKey(readFileSync(resolve(process.env.FACTORY_BLUEPRINT_KEY_FILE))):null;
 if(signingKey&&signingKey.asymmetricKeyType!=='ed25519')throw Error('Blueprint signing requires an Ed25519 private key');
 const verificationKey=signingKey?createPublicKey(signingKey):null;
@@ -48,6 +66,9 @@ db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=40
 for(const pkg of [base,production,runner,delivery,market,gateway,blueprints,stream,release,art,content,autoqa,campaign,repair,assembly,isolation,buyerpreview])pkg.install(db);
 installStripeBindings(db);
 installInstitutionBindings(db);
+tenants.install(db);
+storefront.install(db);
+ops.install?.(db);
 const stripeWebhook=process.env.FACTORY_STRIPE_WEBHOOK_ENABLED==='operator-reviewed'?configuredStripe(authority):null;
 const institutionWebhook=process.env.FACTORY_INSTITUTION_WEBHOOK_ENABLED==='operator-reviewed'?configuredInstitution(authority):null;
 const externalProvider=[authority.institution,authority.stripe].some(x=>x?.enabled===true&&x.providerId===authority.provider?.id);
@@ -60,9 +81,9 @@ const at='127.0.0.1',port=Number(process.env.COMMERCIAL_PORT||4180);
 if(!Number.isSafeInteger(port)||port<1024||port>65535)throw new Error('Invalid commercial port');
 const target='http://'+at+':'+port;
 const fail=(code,message,status=409)=>{throw Object.assign(new Error(message),{code,status});};
-const readOnly=new Set(['account.me','account.audit','account.templates','gateway.list','gateway.result','billing.balance','billing.ledger','vault.list','production.list','production.get','runner.list','runner.get','delivery.list','materials.list','market.list','market.status','blueprint.list','blueprint.get','stream.frame','stream.status','release.list','release.status','art.list','content.prompt','content.list','content.get','autoqa.list','autoqa.get','autoqa.rework','autoqa.evidence','campaign.list','campaign.get','campaign.evidence','assembly.list','assembly.get','assembly.get_promoted','repair.get','repair.list','isolation.list','buyerpreview.clip','buyerpreview.frame','buyerpreview.status','ops.summary']);
-const nonReceipt=new Set(['delivery.ticket','delivery.redeem','runner.claim','isolation.claim']);
-const modules={production,runner,delivery,materials:delivery,market,gateway,blueprint:blueprints,stream,release,art,content,autoqa,campaign,repair,assembly,isolation,buyerpreview,account:base,ops:base,billing:base,vault:base};
+const readOnly=new Set(['account.me','account.audit','account.templates','gateway.list','gateway.result','billing.balance','billing.ledger','vault.list','production.list','production.get','runner.list','runner.get','delivery.list','materials.list','market.list','market.status','blueprint.list','blueprint.get','stream.frame','stream.status','release.list','release.status','art.list','content.prompt','content.list','content.get','autoqa.list','autoqa.get','autoqa.rework','autoqa.evidence','campaign.list','campaign.get','campaign.evidence','assembly.list','assembly.get','assembly.get_promoted','repair.get','repair.list','isolation.list','buyerpreview.clip','buyerpreview.frame','buyerpreview.status','ops.summary','storefront.purchases','storefront.purchase','tenants.me','tenants.list','tenants.audit']);
+const nonReceipt=new Set(['delivery.ticket','delivery.redeem','runner.claim','isolation.claim','tenants.invite','tenants.rotate_access']);
+const modules={production,runner,delivery,materials:delivery,market,gateway,blueprint:blueprints,stream,release,art,content,autoqa,campaign,repair,assembly,isolation,buyerpreview,storefront,tenants,account:base,ops,billing:base,vault:base};
 const jwtConfig={
   project:(sql,id)=>production.lookupProject(sql,id),
   history:(sql,id)=>delivery.deliveryHistory(sql,id),
@@ -80,6 +101,12 @@ const jwtConfig={
   },
 };
 const marketAdapter=marketContext(authority,jwtConfig,{externalProvider,externalReady:!!institutionWebhook||stripeWebhook?.mode==='TEST'});
+const storefrontEnabled=authority.storefrontEnabled===true&&marketAdapter.enabled;
+function verifyStorefrontListing({listing,terms},now){
+  return storefrontEnabled&&Array.isArray(authority.storefrontListings)&&authority.storefrontListings.some(x=>
+    x.approved===true&&x.validUntil>now&&x.listingId===listing.id&&x.tenantId===terms.sellerTenantId&&
+    ['projectId','versionId','ownerEpoch','buildSha256'].every(k=>x[k]===terms[k]));
+}
 const releaseAuthority={
   enabled:authority.releaseEnabled===true,
   allowScope(input){return Array.isArray(authority.releaseScopes)&&authority.releaseScopes.some(r=>r.approved===true&&
@@ -121,8 +148,8 @@ function body(req){
   })();
 }
 function json(res,status,payload){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});res.end(JSON.stringify(payload));}
-function begin(fn){
-  db.exec('BEGIN IMMEDIATE');
+function begin(fn,{write=true}={}){
+  db.exec(write?'BEGIN IMMEDIATE':'BEGIN');
   try{const out=fn();if(out&&typeof out.then==='function')throw Error('Async transaction forbidden');db.exec('COMMIT');return out;}
   catch(e){db.exec('ROLLBACK');throw e;}
 }
@@ -198,6 +225,16 @@ async function prefetchBuyerCleanup(ctx,b){
 }
 function makeContext(actor){
   const ctx={db,actor,now:Date.now(),fail,market:marketAdapter,vaultKey,
+    tenants:managedConfig,storefrontEnabled,
+    verifyStorefrontListing:input=>verifyStorefrontListing(input,ctx.now),
+    institutionOps:institutionWebhook?{tenantId:authority.provider.tenantId,providerId:institutionWebhook.providerId,mode:institutionWebhook.mode,
+      orderIds:(Array.isArray(authority.institutionOpsGrants)?authority.institutionOpsGrants:[]).filter(x=>
+        x.approved===true&&x.validUntil>Date.now()&&x.tenantId===actor.tenantId&&x.userId===actor.userId&&
+        x.providerId===institutionWebhook.providerId&&x.mode===institutionWebhook.mode&&base.keySafe(x.orderId)).map(x=>x.orderId).slice(0,100)}:null,
+    authorizeInstitutionOps:({actor:a,orderId,sellerTenantId,buyerTenantId})=>
+      Array.isArray(authority.institutionOpsGrants)&&authority.institutionOpsGrants.some(x=>
+        x.approved===true&&x.validUntil>ctx.now&&x.tenantId===a.tenantId&&x.userId===a.userId&&x.orderId===orderId&&
+        x.sellerTenantId===sellerTenantId&&x.buyerTenantId===buyerTenantId&&x.providerId===institutionWebhook?.providerId&&x.mode===institutionWebhook?.mode),
     creditEnabled:authority.creditEnabled===true,routes:authority.routes,gatewayReconciliation:authority.gatewayReconciliation,allowedProviders:Array.isArray(authority.allowedProviders)?authority.allowedProviders:[],
     resolveProject:id=>jwtConfig.project(db,id),
     pools:authority.isolationPools,isolationEnabled:authority.isolationEnabled===true,isolationAttestationKey:authority.isolationAttestationKey,
@@ -226,7 +263,8 @@ function makeContext(actor){
     verifyArtifact:x=>x.project.promotedAssembly&&x.kind==='PLAYABLE_PACKAGE'
       ? assembly.verifyPromotedDeliverable(ctx,x)
       : knownArtifact(x)||blueprints.verifyDeliverable(ctx,x),
-    verifyRecipient:ref=>settings.principals.some(p=>p.tenantId===ref.tenantId&&p.userId===ref.userId),
+    verifyRecipient:ref=>settings.principals.some(p=>p.tenantId===ref.tenantId&&p.userId===ref.userId)||
+      !legacyTenantIds.has(ref.tenantId)&&tenants.isActiveRecipient(db,ref),
     assertDeliveryAllowed:(project,scope)=>{
       if(project.promotedAssembly&&!assembly.resolvePromotedAssembly({...ctx,actor:{tenantId:project.tenantId,role:'auditor',userId:'delivery-art-verify'}},
         {projectId:project.id,versionId:project.versionId,artifactId:project.artifactId,buildSha256:project.buildSha256,rulesetId:project.rulesetId}))
@@ -271,6 +309,7 @@ function makeContext(actor){
 }
 async function processAction(actor,req,{action,body:b}={}){
   if(typeof action!=='string'||!/^[a-z]{1,20}\.[a-z][a-zA-Z0-9_-]{0,65}$/.test(action)||!b||typeof b!=='object'||Array.isArray(b))fail('BAD_INPUT','无效操作',422);
+  if(actor.rotationPending===true&&action!=='tenants.confirm_access')fail('ACCESS_CONFIRMATION_REQUIRED','须先确认新凭据。',403);
   const pkg=modules[action.split('.')[0]];
   if(!pkg)fail('NOT_FOUND','未知操作',404);
   const ctx=makeContext(actor);
@@ -303,18 +342,13 @@ async function processAction(actor,req,{action,body:b}={}){
       return {plan:run.plan,artifact};
     });
   }
-  if(action==='ops.summary'){
-    if(!['owner','auditor'].includes(actor.role))fail('FORBIDDEN','无工作室运营权限',403);
-    const grouped=table=>db.prepare('SELECT state,count(*) AS count FROM '+table+' WHERE tenant=? GROUP BY state ORDER BY state').all(actor.tenantId);
-    return {isolatedJobs:grouped('iso_jobs'),gatewayJobs:grouped('comm_gateway_jobs'),stagingHealth:'not-a-production-attestation'};
-  }
   if(action==='account.templates')return {templates:[{candidateId:'candidate-b',title:'折光航道',buildSha256:builtIn.sha256,rulesetId:builtInRule,sourceCommit:builtIn.sha256===knownBuiltInSha?builtInSource:null}]};
   if(readOnly.has(action))return begin(()=>pkg.handle(ctx,action,b));
   const k=req.headers['idempotency-key'];
   if(typeof k!=='string'||k.length<8||!base.keySafe(k))fail('IDEMPOTENCY_REQUIRED','请提供稳定业务键',422);
   const fingerprint=base.hash(canon([actor.role,action,b]));
   return begin(()=>{
-    if(!nonReceipt.has(action)){
+    if(!nonReceipt.has(action)&&!action.startsWith('tenants.')){
       const r=db.prepare('SELECT digest,body FROM commercial_receipt WHERE tenant=? AND user=? AND operation_key=?').get(actor.tenantId,actor.userId,k);
       if(r){
         if(r.digest!==fingerprint)fail('IDEMPOTENCY_CONFLICT','业务键已用于另一操作',409);
@@ -349,10 +383,15 @@ async function processAction(actor,req,{action,body:b}={}){
     }else result=pkg.handle(ctx,action,b);
     if(result===undefined)fail('NOT_FOUND','未知操作',404);
     db.prepare('INSERT INTO comm_audit(tenant,actor,action,status,at) VALUES(?,?,?,?,?)').run(actor.tenantId,actor.userId,action,'RECORDED',ctx.now);
-    if(!nonReceipt.has(action))db.prepare('INSERT INTO commercial_receipt VALUES(?,?,?,?,?)').run(actor.tenantId,actor.userId,k,fingerprint,JSON.stringify(result));
+    if(!nonReceipt.has(action)&&!action.startsWith('tenants.'))db.prepare('INSERT INTO commercial_receipt VALUES(?,?,?,?,?)').run(actor.tenantId,actor.userId,k,fingerprint,JSON.stringify(result));
     return result;
   });
 }
+const consoleAssets=new Set([
+  'app.mjs','style.css','ui-tokens.css','client.mjs','commands.mjs','presentation.mjs','stream-player.mjs','buyer-player.mjs',
+  'project-workflow.mjs','project-workflow.css','storefront.mjs','storefront.css','tenants.mjs','tenants.css',
+  'ops-dashboard.mjs','ops-dashboard.css'
+]);
 function sendStatic(res,filename){
   const f=resolve(root,'apps/commercial-console',filename);
   let bytes;try{bytes=readFileSync(f);}catch(e){if(e.code==='ENOENT')return json(res,404,{error:{code:'NOT_FOUND'}});throw e;}
@@ -360,14 +399,62 @@ function sendStatic(res,filename){
     'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     'X-Content-Type-Options':'nosniff','Cache-Control':'no-store','Referrer-Policy':'no-referrer'});res.end(bytes);
 }
+const enrollBuckets=new Map();
+function limitEnrollment(req,now){
+  const interval=Math.floor(now/(10*60*1000)), peer=req.socket.remoteAddress??'loopback';
+  for(const [k,v] of enrollBuckets)if(v.interval!==interval)enrollBuckets.delete(k);
+  if(!enrollBuckets.has(peer)&&enrollBuckets.size>=128)fail('RATE_LIMITED','当前请求过多，请稍后再试',429);
+  const used=enrollBuckets.get(peer)??{interval,n:0};
+  if(used.n>=12)fail('RATE_LIMITED','当前请求过多，请稍后再试',429);
+  used.n++;enrollBuckets.set(peer,used);
+}
+async function readEnrollment(req){
+  let bytes=0;const parts=[];
+  if(String(req.headers['content-type']||'').split(';')[0].trim()!=='application/json'||
+     Number(req.headers['content-length']||0)>2048)fail('BAD_INPUT','无效开通请求',422);
+  for await(const part of req){bytes+=part.length;if(bytes>2048)fail('TOO_LARGE','开通请求超限',413);parts.push(part);}
+  try{const b=parse(Buffer.concat(parts).toString('utf8'));
+    if(!b||Array.isArray(b)||Object.keys(b).length!==1||typeof b.inviteCode!=='string')throw Error('schema');
+    return b;
+  }catch{fail('BAD_INPUT','无效开通请求',422);}
+}
+const tenantHistoryTables=[
+  ['gf_prod_projects','tenant_id'],['gf_prod_batches','tenant_id'],['comm_wallet','tenant'],['comm_money_events','tenant'],
+  ['comm_hold','tenant'],['comm_vault','tenant'],['comm_audit','tenant'],['commercial_receipt','tenant'],
+  ['market_listings','seller_id'],['market_orders','seller_id'],['market_orders','buyer_id'],['iso_jobs','tenant'],
+  ['buyer_preview_sessions','tenant_id']
+];
+function isReservedTenant(id){
+  return legacyTenantIds.has(id)||tenantHistoryTables.some(([table,column])=>
+    !!db.prepare('SELECT 1 FROM '+table+' WHERE '+column+'=? LIMIT 1').get(id));
+}
+const crossOrigin=req=>req.headers.origin&&![target,'http://localhost:'+port].includes(req.headers.origin);
 const server=http.createServer(async(req,res)=>{
   try{
     if(![at+':'+port,'localhost:'+port].includes(req.headers.host))fail('FORBIDDEN','本地工作台不可公开访问',403);
     const u=new URL(req.url,target);
     if(req.method==='GET'&&['/','/commercial'].includes(u.pathname)){res.writeHead(302,{Location:'/commercial/'});return res.end();}
     if(req.method==='GET'&&u.pathname==='/commercial/health')return json(res,200,{ok:true,stage:'COMMERCIAL_STAGING',
-      capabilities:{tenantAuth:true,production:true,blueprint:!!signingKey,stream:true,release:releaseAuthority.enabled,art:true,billing:true,billingCredit:authority.creditEnabled===true,materials:true,runner:true,byok:!!vaultKey,delivery:true,market:marketAdapter.enabled,providerReceipts:marketAdapter.enabled,institutionSettlement:marketAdapter.enabled&&!!institutionWebhook,externalSandbox:authority.isolationEnabled===true&&Array.isArray(authority.isolationPools)&&authority.isolationPools.length>0,oidc:!!authority.oidc?.issuers?.length,productionContent:true,autoqa:true,autoQaAudioRequired:authority.requireAutoQaAudio===true,assembly:!!signingKey,buyerPreview:authority.buyerPreviewEnabled===true,liveModel:false,modelGatewayConfigured:!!vaultKey&&Array.isArray(authority.routes)&&authority.routes.length>0,livePayment:false,productionDeployment:false}});
+      capabilities:{tenantAuth:true,production:true,blueprint:!!signingKey,stream:true,release:releaseAuthority.enabled,art:true,billing:true,billingCredit:authority.creditEnabled===true,materials:true,runner:true,byok:!!vaultKey,delivery:true,market:marketAdapter.enabled,providerReceipts:marketAdapter.enabled,institutionSettlement:marketAdapter.enabled&&!!institutionWebhook,externalSandbox:authority.isolationEnabled===true&&Array.isArray(authority.isolationPools)&&authority.isolationPools.length>0,oidc:!!authority.oidc?.issuers?.length,productionContent:true,autoqa:true,autoQaAudioRequired:authority.requireAutoQaAudio===true,assembly:!!signingKey,buyerPreview:authority.buyerPreviewEnabled===true,storefront:storefrontEnabled,tenantEnrollment:tenants.enabled(managedConfig),liveModel:false,modelGatewayConfigured:!!vaultKey&&Array.isArray(authority.routes)&&authority.routes.length>0,livePayment:false,productionDeployment:false}});
     if(req.method==='GET'&&u.pathname==='/commercial/')return sendStatic(res,'index.html');
+    if(req.method==='GET'&&['/storefront','/storefront/'].includes(u.pathname))return sendStatic(res,'storefront.html');
+    if(req.method==='GET'&&(u.pathname==='/storefront/api/listings'||u.pathname.startsWith('/storefront/api/listings/'))){
+      const ctx=makeContext({tenantId:'storefront-public',userId:'storefront-public',role:'buyer'});
+      if(u.pathname==='/storefront/api/listings')
+        return json(res,200,begin(()=>storefront.listPublicListings(ctx,u.searchParams),{write:false}));
+      const id=u.pathname.slice('/storefront/api/listings/'.length);
+      if(!base.keySafe(id))fail('NOT_FOUND','没有可浏览的挂牌',404);
+      if(u.searchParams.size)fail('BAD_INPUT','挂牌详情不接收筛选参数',422);
+      return json(res,200,begin(()=>storefront.getPublicListing(ctx,id),{write:false}));
+    }
+    if(req.method==='POST'&&u.pathname==='/commercial/enroll'){
+      if(!tenants.enabled(managedConfig))fail('NOT_FOUND','开通尚未开放',404);
+      if(crossOrigin(req))fail('FORBIDDEN','不接受跨来源开通',403);
+      limitEnrollment(req,Date.now());
+      const b=await readEnrollment(req);
+      return json(res,200,begin(()=>tenants.enroll({db,now:Date.now(),tenants:managedConfig,fail,isReservedTenant},b)));
+    }
+
     if(req.method==='GET'&&u.pathname==='/commercial/preview/clip'){
       if(authority.buyerPublicEnabled!==true)fail('NOT_FOUND','没有公开预告',404);
       const ctx=makeContext({tenantId:'anonymous',userId:'anonymous',role:'buyer'});
@@ -376,7 +463,7 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(200,{'Content-Type':'image/apng','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});return res.end(Buffer.from(clip.data,'base64'));
     }
     const asset=/^\/commercial\/([a-zA-Z0-9_.-]+\.(?:m?js|css|svg))$/.exec(u.pathname);
-    if(req.method==='GET'&&asset&&asset[1]!=='server.mjs')return sendStatic(res,asset[1]);
+    if(req.method==='GET'&&asset&&consoleAssets.has(asset[1]))return sendStatic(res,asset[1]);
     const stripePath=u.pathname==='/commercial/provider/stripe-webhook';
     const institutionPath=u.pathname==='/commercial/provider/institution-webhook';
     if(req.method==='POST'&&(stripePath||institutionPath)){
@@ -400,7 +487,7 @@ const server=http.createServer(async(req,res)=>{
       return json(res,200,{accepted:true});
     }
     if(req.method==='POST'&&u.pathname==='/commercial/api'){
-      if(req.headers.origin&&![target,'http://localhost:'+port].includes(req.headers.origin))fail('FORBIDDEN','不接受跨来源写入',403);
+      if(crossOrigin(req))fail('FORBIDDEN','不接受跨来源写入',403);
       const actor=authenticate(req.headers.authorization);
       if(!actor)fail('AUTH_REQUIRED','需要已授权的工作室凭据',401);
       const b=await body(req);

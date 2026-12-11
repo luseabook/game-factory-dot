@@ -1,0 +1,23 @@
+/* Public visual tokens only. No identity, business logic, or environment data. */
+:root{
+  color-scheme:light;
+  --bg:#f3f5f8;--panel:#ffffff;--panel-2:#eaf0f8;--line:#d0d8e4;--control-line:#6f7c90;
+  --text:#172238;--muted:#495972;--accent:#264cb1;--accent-hover:#1a3893;--accent-ink:#ffffff;
+  --focus:#2247ad;--danger:#a12639;--good:#245e47;--warning:#805108;
+  --notice-bg:#eef3fb;--error-bg:#faeff2;--warning-bg:#fff5e4;--overlay:rgba(16,25,42,.58);
+  --float-shadow:0 16px 44px rgba(20,37,64,.18);
+  --radius-sm:.375rem;--radius-md:.625rem;--tap:2.75rem;
+  --space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;--space-5:1.25rem;--space-6:1.5rem;--space-8:2rem;--space-9:2.25rem;
+  --font-ui:system-ui,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+  --ease-out:cubic-bezier(.2,.75,.35,1);--motion-in:200ms;--motion-out:150ms;
+}
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --bg:#111827;--panel:#182234;--panel-2:#23324a;--line:#394963;--control-line:#8494ae;
+  --text:#f0f4fc;--muted:#b9c7db;--accent:#adc1ff;--accent-hover:#c2d2ff;--accent-ink:#131e35;
+  --focus:#bed1ff;--danger:#ffacbd;--good:#83ddba;--warning:#ffd18f;
+  --notice-bg:#202d46;--error-bg:#412639;--warning-bg:#403125;--overlay:rgba(4,9,18,.73);
+  --float-shadow:0 16px 44px rgba(3,8,18,.42);
+}
+@media(prefers-reduced-motion:reduce){:root{--motion-in:0ms;--motion-out:0ms}}

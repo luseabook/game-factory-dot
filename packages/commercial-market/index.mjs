@@ -74,6 +74,36 @@ function listingTerms(item){
   };
 }
 
+function validatedListingTerms(v,projectId,buildSha256){
+  if(!v||typeof v!=='object'||typeof v.then==='function'||v.projectId!==projectId||v.buildSha256!==buildSha256||
+    !['rootId','sellerTenantId','versionId','rulesetId','verdictId','approvalId'].every(key=>text(v[key]))||
+    !int(v.ownerEpoch)||v.ownerEpoch<0||!int(v.projectRevision)||v.projectRevision<1||
+    v.verdict!=='PASS'||v.approved!==true||v.platformNative!==true||v.rightsVerified!==true||
+    v.historyComplete!==true||v.lineageCount!==1||!int(v.fullProjectGrants)||v.fullProjectGrants<0||
+    !int(v.grantSequence)||v.grantSequence<v.fullProjectGrants||
+    !int(v.score)||v.score<85||v.score>100||!['A','B'].includes(v.sku)||!text(v.scope,600)||
+    (v.sku==='B'&&!text(v.certificateRef))||!text(v.codename,60)||v.currency!=='CNY'||
+    ![v.priceMinor,v.commissionMinor,v.warrantyMinor].every(money)||v.priceMinor===0||
+    v.commissionMinor+v.warrantyMinor>v.priceMinor||
+    !int(v.warrantyDays)||v.warrantyDays<0||v.warrantyDays>365||(v.warrantyMinor>0&&v.warrantyDays===0))return null;
+  return listingTerms(v);
+}
+
+/** Re-open the current evidence before showing a previously authorized public card. */
+export function verifyLiveListing({db,market},listing){
+  try{
+    const terms=listing?.terms;
+    if(market?.enabled!==true||typeof market.listingEvidence!=='function'||listing?.state!=='ACTIVE'||
+       !terms||!text(terms.projectId)||!text(terms.sellerTenantId)||!text(listing.evidenceRef)||
+       typeof terms.buildSha256!=='string'||!SHA.test(terms.buildSha256))return false;
+    // This fixed principal is used solely in the read-only evidence resolver, never to take a seller action.
+    const verifier={tenantId:terms.sellerTenantId,userId:'storefront-listing-verifier',role:'auditor'};
+    const facts=market.listingEvidence({projectId:terms.projectId,buildSha256:terms.buildSha256,evidenceRef:listing.evidenceRef},verifier,db);
+    const current=validatedListingTerms(facts,terms.projectId,terms.buildSha256);
+    return current!==null&&Object.keys(current).length===Object.keys(terms).length&&digest(current)===digest(listingTerms(terms));
+  }catch{return false;}
+}
+
 function balanceView(order){
   const {received,escrow,warranty,seller,platform,refunded}=order.balance;
   const total=escrow+warranty+seller+platform+refunded;
@@ -137,19 +167,9 @@ export function handle(ctx,action,body={}){
   const eligibility=(projectId,buildSha256,ref)=>{
     if(!text(projectId)||typeof buildSha256!=='string'||!SHA.test(buildSha256)||!text(ref))stop('BAD_INPUT','需要项目、构建摘要与已批准的证据编号。',422);
     const v=lookupEvidence('listingEvidence',{projectId,buildSha256,evidenceRef:ref});
-    if(v.projectId!==projectId||v.buildSha256!==buildSha256||
-      !['rootId','sellerTenantId','versionId','rulesetId','verdictId','approvalId'].every(key=>text(v[key]))||
-      !int(v.ownerEpoch)||v.ownerEpoch<0||!int(v.projectRevision)||v.projectRevision<1||
-      v.verdict!=='PASS'||v.approved!==true||v.platformNative!==true||v.rightsVerified!==true||
-      v.historyComplete!==true||v.lineageCount!==1||!int(v.fullProjectGrants)||v.fullProjectGrants<0||
-      !int(v.grantSequence)||v.grantSequence<v.fullProjectGrants||
-      !int(v.score)||v.score<85||v.score>100||!['A','B'].includes(v.sku)||!text(v.scope,600)||
-      (v.sku==='B'&&!text(v.certificateRef))||!text(v.codename,60)||v.currency!=='CNY'||
-      ![v.priceMinor,v.commissionMinor,v.warrantyMinor].every(money)||v.priceMinor===0||
-      v.commissionMinor+v.warrantyMinor>v.priceMinor||
-      !int(v.warrantyDays)||v.warrantyDays<0||v.warrantyDays>365||(v.warrantyMinor>0&&v.warrantyDays===0))
-      stop('LISTING_INELIGIBLE','同一版本的裁决、权属、授权历史或条款未达到挂牌要求。');
-    return listingTerms(v);
+    const terms=validatedListingTerms(v,projectId,buildSha256);
+    if(!terms)stop('LISTING_INELIGIBLE','同一版本的裁决、权属、授权历史或条款未达到挂牌要求。');
+    return terms;
   };
   const ensureFrozen=(listing)=>{
     const nowTerms=eligibility(listing.terms.projectId,listing.terms.buildSha256,listing.evidenceRef);

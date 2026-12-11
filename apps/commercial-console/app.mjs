@@ -1,16 +1,26 @@
 import { createBuyerPlayer } from './buyer-player.mjs';
-import { panes, labels, enableFor } from './commands.mjs';
+import { panes as commandPanes, labels, enableFor } from './commands.mjs';
 import { CommercialError, makeCommercialApi, decodeForm, keepCommand, canonical, makeKey, isToken, isRecord, safeText, digestBytes } from './client.mjs';
 import { escape, extractRecords, summarizeArgument } from './presentation.mjs';
 import { createStreamPlayer } from './stream-player.mjs';
+import { createProjectWorkflow } from './project-workflow.mjs';
+import { createOpsDashboard, canViewOps } from './ops-dashboard.mjs';
+import { mountTenantConsole } from './tenants.mjs';
 
 const $=id=>document.getElementById(id);
 const api=makeCommercialApi();
+const specialty={
+  projects:{name:'项目流程',kicker:'PROJECT DESK',description:'在同一个项目里看版本、证据、审批与下一步。',scope:'快捷操作只预填当前版本，不自动审批。',reads:[],commands:[]},
+  tenants:{name:'租户与成员',kicker:'WORKSPACE ACCESS',description:'管理当前租户及成员访问。',scope:'需经服务器授权；租户之间互不开放。',reads:[],commands:[]},
+  ops:{name:'运营看板',kicker:'OPERATIONS DESK',description:'查看实际隔离节点、异常和对账待办。',scope:'预生产数据不等同于生产可用性或真实入账。',reads:[],commands:[]}
+};
+const panes={...commandPanes,...specialty};
 const STORE='game-factory:commercial-token';
-let token='',actor=null,capabilities={},environmentReady=false,paneId='production',commandId='',loadingSeq=0,identitySeq=0;
+let token='',actor=null,capabilities={},environmentReady=false,paneId='projects',commandId='',loadingSeq=0,identitySeq=0;
 let requestBusy=false,reviewed=null,commandFormFocus=null,healthResult=null;
 const outstanding=new Map();
 const reads=new Map();
+let projectReturn=null;
 const feedback=(text='',kind='info',review=false)=>{
   const elm=$(review?'review-feedback':'feedback');
   elm.textContent=text; elm.hidden=!text; elm.dataset.kind=kind;
@@ -24,6 +34,36 @@ const streamPlayer=createStreamPlayer({api,getToken:()=>token,onUnauthorized:()=
   els:{root:$('stream-player'),state:$('stream-state'),image:$('stream-image'),empty:$('stream-empty'),scenario:$('stream-scenario'),build:$('stream-build'),result:$('stream-result'),direct:$('stream-direct'),bank:$('stream-bank'),reset:$('stream-reset'),close:$('stream-close')}});
 const buyerPlayer=createBuyerPlayer({api,getToken:()=>token,onUnauthorized:()=>{cleanup();feedback('买家试玩访问已失效。','error');},
   els:Object.fromEntries(['screen','state','image','empty','clock','controls','resume','pause','end'].map(name=>[name==='screen'?'root':name,$('buyer-'+name)]))});
+const workflowOptions=id=>({root:$(id),api,getToken:()=>token,getActor:()=>actor,getCapabilities:()=>capabilities,
+  onUnauthorized:()=>{cleanup();feedback('会话已失效，请重新登录。','error');},handoff:openPrefilledCommand});
+const projectWorkflow=createProjectWorkflow(workflowOptions('project-workflow'));
+const opsDashboard=createOpsDashboard({root:$('ops-dashboard'),api,
+  getSession:()=>actor?{...actor,token,capabilities}:null,onUnauthorized:()=>{cleanup();feedback('会话已失效，请重新登录。','error');}});
+const tenantOptions={getToken:()=>token,getActor:()=>actor,enabled:()=>capabilities.tenantEnrollment===true,
+  onCredential:value=>connect(value,{preserveIssued:true})};
+const enrollment=mountTenantConsole({...tenantOptions,mode:'enrollment',root:$('tenant-enrollment')});
+const tenantManagement=mountTenantConsole({...tenantOptions,mode:'management',root:$('tenant-workspace')});
+function refreshEnrollment(){
+  $('tenant-enrollment').hidden=!!actor||capabilities.tenantEnrollment!==true;
+  if(!actor)void enrollment.refresh();else enrollment.reset();
+}
+const extraViews={projects:projectWorkflow,tenants:{
+  show:()=>{
+    const disabled=$('tenant-unavailable');
+    const supported=capabilities.tenantEnrollment===true&&token.startsWith('gft_');
+    disabled.hidden=supported;
+    disabled.textContent=capabilities.tenantEnrollment===true?'当前是既有管理员签发的身份；此页面只能管理受控开通的工作室。':'当前环境未开放受控开通和成员管理。';
+    return tenantManagement.refresh();
+  },
+  hide:()=>{$('tenant-unavailable').hidden=true;$('tenant-workspace').hidden=true;tenantManagement.reset();},
+  reset:()=>{$('tenant-unavailable').hidden=true;$('tenant-workspace').hidden=true;tenantManagement.reset();}
+},ops:{
+  hide:()=>opsDashboard.hide(),reset:()=>opsDashboard.hide(),
+  show:()=>{
+    if(!canViewOps(actor?.role)){$('ops-dashboard').hidden=false;$('ops-dashboard').textContent='此身份没有运营看板访问权限。';return;}
+    return opsDashboard.show();
+  }
+}};
 function identity(result){
   const account=result?.actor??result?.account??result?.principal??result?.identity??result?.user??result?.auth??result;
   if(!isRecord(account))return null;
@@ -45,14 +85,15 @@ async function health(){
     capabilities=isRecord(healthResult?.capabilities)?healthResult.capabilities:{};
     const stage=safeText(healthResult?.stage,60);
     $('stage').textContent=Object.hasOwn(stageLabels,stage)?stageLabels[stage]:stage||'已连接';
-    $('stage-detail').textContent='开关状态由服务端确认，能力就绪不代表已正式放行。';
+    $('stage-detail').textContent='查看工作区权限与开放能力';$('stage').closest('.workspace-context').dataset.available='true';
     if(actor)renderGates();
   }catch{
     environmentReady=false; capabilities={}; healthResult=null;
     $('stage').textContent='能力状态未确认';
-    $('stage-detail').textContent='无法读取环境开关，暂不开放需要能力授权的写操作。';
+    $('stage-detail').textContent='无法确认权限，受限操作暂不可用';$('stage').closest('.workspace-context').dataset.available='false';
     if(actor)renderGates();
   }
+  refreshEnrollment();
   if(actor) {
     const form=$('command-form');
     if(form&&[...form.elements].some(e=>e.value&&(e.tagName==='TEXTAREA'||e.tagName==='INPUT')&&e.type!=='checkbox')) {
@@ -66,39 +107,45 @@ async function health(){
   }
 }
 function renderGates(){
-  const keys=['tenantAuth','oidc','production','productionContent','blueprint','autoqa','assembly','art','runner','delivery','materials','stream','buyerPreview','release','billing','billingCredit','market','providerReceipts','byok','externalSandbox','liveModel','livePayment','productionDeployment'];
+  const keys=['tenantAuth','oidc','production','productionContent','blueprint','autoqa','assembly','art','runner','delivery','materials','stream','buyerPreview','storefront','release','tenantEnrollment','billing','billingCredit','market','providerReceipts','byok','externalSandbox','liveModel','livePayment','productionDeployment'];
   $('gates').innerHTML=keys.map(key=>{
     const enabled=capabilities[key];
-    const [word,tone]=enabled===true?['已配置','good']:enabled===false?['未开放','warning']:['未确认',''];
+    const [word,tone]=enabled===true?['已配置','good']:enabled===false?['未开放','']:['未确认','warning'];
     return `<div class="gate"><span>${escape(labels[key])}</span><span class="tag ${tone}">${word}</span></div>`;
   }).join('');
 }
 function applyTheme(mode){
-  const light=mode==='light';document.documentElement.dataset.theme=light?'light':'dark';
+  const light=mode!=='dark', html=document.documentElement;
+  html.classList.add('theme-changing');html.dataset.theme=light?'light':'dark';
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content',light?'#f3f5f8':'#111827');
+  requestAnimationFrame(()=>requestAnimationFrame(()=>html.classList.remove('theme-changing')));
   $('theme').setAttribute('aria-pressed',String(light));
   $('theme').innerHTML=icon('sun')+`<span>${light?'切到深色':'切到浅色'}</span>`;
 }
-try{applyTheme(localStorage.getItem('factory-commercial-theme'));}catch{applyTheme('dark');}
+try{applyTheme(localStorage.getItem('factory-commercial-theme'));}catch{applyTheme('light');}
 $('theme').addEventListener('click',()=>{
   const next=document.documentElement.dataset.theme==='light'?'dark':'light';applyTheme(next);
   try{localStorage.setItem('factory-commercial-theme',next);}catch{}
 });
 function cleanup(){
   buyerPlayer.hide({end:true});
+  for(const view of Object.values(extraViews))view.reset?.();
+  projectReturn=null;$('project-return').hidden=true;
   void streamPlayer.close({leave:true});
+  document.body.classList.remove('session-ready');
   token='';actor=null;identitySeq++;loadingSeq++;reviewed=null;commandFormFocus=null;
   try{sessionStorage.removeItem(STORE);}catch{}
   outstanding.clear();reads.clear();
   if($('review').open)$('review').close();
   $('token').value='';
-  $('login').hidden=false;$('authenticated').hidden=true;$('logout').hidden=true;$('account-tag').hidden=true;
+  $('login').hidden=false;$('authenticated').hidden=true;refreshEnrollment();$('logout').hidden=true;$('account-tag').hidden=true;
   $('account-summary').textContent='';
   $('account-tag').textContent='';
   $('records').textContent='';$('commands').textContent='';
 }
-async function connect(value){
-  if(requestBusy)return;
-  const supplied=value.trim();if(!isToken(supplied)){feedback('令牌格式不正确。','error');return;}
+async function connect(value,{preserveIssued=false}={}){
+  if(requestBusy)return false;
+  const supplied=value.trim();if(!isToken(supplied)){feedback('令牌格式不正确。','error');return false;}
   setBusy(true); feedback('正在验证租户访问权限。');
   try{
     const result=await api.query('account.me',{},supplied);
@@ -106,13 +153,18 @@ async function connect(value){
     if(!current)throw new CommercialError('未收到可核对的租户身份回执。');
     // Replace the prior session only once the server has validated this credential.
     cleanup();token=supplied;actor=current;identitySeq++;
-    try{sessionStorage.setItem(STORE,token);}catch{}
+    document.body.classList.add('session-ready');
+    if(!token.startsWith('gft_'))try{sessionStorage.setItem(STORE,token);}catch{}
+    refreshEnrollment();
     $('login').hidden=true;$('authenticated').hidden=false;$('logout').hidden=false;$('account-tag').hidden=false;
     $('account-tag').textContent=Object.hasOwn(roles,actor.role)?roles[actor.role]:actor.role;
-    $('account-summary').textContent='租户 '+actor.tenantId+' · 用户 '+actor.userId+'。操作以服务端授权为准。';
-    feedback();renderGates(); showPane(paneFromHash(),false);
+    $('account-summary').textContent='租户 '+actor.tenantId+' · 用户 '+actor.userId+'。操作以服务端授权为准。'+(token.startsWith('gft_')?'当前凭据仅在本页内存中，刷新后需重新登录。':'');
+    feedback();renderGates(); showPane(paneFromHash(),false);return true;
   }catch(err){
-    cleanup();feedback(err.message||'暂时无法进入工作区。','error');$('token').focus();
+    if(!preserveIssued)cleanup();
+    feedback(err.message||'暂时无法进入工作区。','error');
+    if(!preserveIssued)$('token').focus();
+    return false;
   }finally{setBusy(false);}
 }
 $('login-form').addEventListener('submit',event=>{event.preventDefault();connect($('token').value);});
@@ -122,13 +174,17 @@ $('logout').addEventListener('click',()=>{
 });
 function paneFromHash() {
   const item=location.hash.slice(1);
-  return Object.hasOwn(panes,item)?item:'production';
+  return Object.hasOwn(panes,item)?item:'projects';
 }
 function showPane(next, focus=true){
   if(!Object.hasOwn(panes,next)||!actor)return;
   if(next!=='buyer')buyerPlayer.hide();else buyerPlayer.show();
   if(next!=='stream'){void streamPlayer.close({leave:true});$('stream-player').hidden=true;}
+  for(const [name,view] of Object.entries(extraViews))if(name!==next)view.hide?.();
   paneId=next;commandId='';
+  setDirectory(false);
+  $('pane-grid').hidden=Object.hasOwn(specialty,next);
+  $('project-return').hidden=true;
   const pane=panes[paneId];
   $('pane-kicker').textContent=pane.kicker;
   $('pane-title').textContent=pane.name;
@@ -137,7 +193,7 @@ function showPane(next, focus=true){
   for(const a of document.querySelectorAll('[data-pane]')) {
     if(a.dataset.pane===next)a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current');
   }
-  renderCommands();
+  if(!Object.hasOwn(specialty,next))renderCommands();
   if(focus)$('pane-title').focus({preventScroll:true});
   refreshPane();
 }
@@ -157,6 +213,11 @@ function renderRecords(){
 }
 async function refreshPane(){
   if(!actor)return;
+  if(Object.hasOwn(specialty,paneId)){
+    ++loadingSeq;
+    if(extraViews[paneId])await extraViews[paneId].show();
+    return;
+  }
   const seq=++loadingSeq,id=identitySeq;
   const authentic=token,targets=panes[paneId].reads;
   for (const key of [...reads.keys()]) if(readNames[key])reads.delete(key);
@@ -174,6 +235,18 @@ async function refreshPane(){
     }
   }));
 }
+const navToggle=$('menu-toggle');
+function setDirectory(open,{restore=false}={}){
+  $('main-sidebar').dataset.navOpen=String(open);
+  navToggle.setAttribute('aria-expanded',String(open));
+  if(restore)navToggle.focus({preventScroll:true});
+}
+navToggle.addEventListener('click',()=>setDirectory(navToggle.getAttribute('aria-expanded')!=='true'));
+$('main-sidebar').addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&navToggle.getAttribute('aria-expanded')==='true'&&navToggle.getClientRects().length){
+    event.preventDefault();setDirectory(false,{restore:true});
+  }
+});
 document.querySelectorAll('[data-pane]').forEach(a=>a.addEventListener('click',event=>{
   event.preventDefault();if(requestBusy)return;
   history.replaceState(null,'','#'+a.dataset.pane);
@@ -187,6 +260,35 @@ $('check').addEventListener('click',()=>health());
 function available(command){
   return Boolean(actor&&enableFor(command,actor.role,capabilities)&&(!command.mutates||environmentReady));
 }
+function openPrefilledCommand(action,values={}){
+  if(requestBusy||!actor||!isRecord(values))return false;
+  const entry=Object.entries(commandPanes).find(([,pane])=>pane.commands.some(c=>c.id===action));
+  if(!entry)return false;
+  const [next,pane]=entry, command=pane.commands.find(c=>c.id===action);
+  if(!available(command)){feedback('当前身份或环境尚未开放此操作。','warning');return false;}
+  const projectId=typeof values.projectId==='string'?values.projectId:null;
+  projectReturn=paneId==='projects'?projectId:null;
+  reads.clear();history.replaceState(null,'','#'+next);showPane(next);
+  commandId=action;$('command-select').value=action;renderForm();
+  const form=$('command-form');
+  if(!form)return false;
+  for(const f of command.fields){
+    if(!Object.hasOwn(values,f.key)||['file','json-file','password'].includes(f.type))continue;
+    const el=form.elements.namedItem(f.key), value=values[f.key];if(!el)continue;
+    if(f.type==='checkbox'){el.checked=value===true;continue;}
+    if(f.type==='json'&&(isRecord(value)||Array.isArray(value))){el.value=JSON.stringify(value,null,2);continue;}
+    if(typeof value==='string'||Number.isFinite(value))el.value=String(value);
+  }
+  if(projectReturn){$('project-return').hidden=false;$('project-context-text').textContent='已带入项目上下文，请在提交前复核。';}
+  const nextField=[...form.elements].find(el=>el.required&&!el.value);
+  (nextField??$('review-command')).focus({preventScroll:true});
+  return true;
+}
+$('back-to-project').addEventListener('click',()=>{
+  if(requestBusy||!actor)return;
+  const ref=projectReturn;reads.clear();history.replaceState(null,'','#projects');showPane('projects');
+  if(ref)void projectWorkflow.open(ref);
+});
 function renderCommands(){
   const pane=panes[paneId];
   const all=pane.commands;
@@ -252,7 +354,8 @@ async function openReview(command,body){
   reviewed={command,body,signature,key:previous?.key??makeKey()};
   commandFormFocus=document.activeElement;
   $('review-title').textContent='复核：'+command.title;
-  $('review-info').textContent=command.summary+' 提交后只显示服务端确认的结果。';
+  $('review-info').textContent=command.summary;
+  $('submit-review').textContent=command.title;
   $('review-summary').innerHTML=command.fields.map(f=>{
     const val=f.type==='file'&&body.filename?body.filename+' · '+body.sha256:Object.hasOwn(body,f.key)?body[f.key]:body.input?.[f.key];
     return val===undefined?'':`<div><dt>${escape(f.label)}</dt><dd>${escape(summarizeArgument(f.key,val))}</dd></div>`;
@@ -264,12 +367,24 @@ function closeReview(){if(!requestBusy)$('review').close();}
 $('close-review').addEventListener('click',closeReview);
 $('cancel-review').addEventListener('click',closeReview);
 $('review').addEventListener('cancel',event=>{if(requestBusy)event.preventDefault();});
+$('review').addEventListener('keydown',event=>{
+  if(event.key!=='Tab')return;
+  const items=[...$('review').querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href]')]
+    .filter(x=>x.getClientRects().length>0);
+  if(!items.length)return;
+  const first=items[0],last=items.at(-1);
+  if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
+  else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
+});
+for(const form of [$('login-form'),$('pane')])form.addEventListener('keydown',event=>{
+  if(event.key==='Enter'&&(event.isComposing||event.keyCode===229))event.preventDefault();
+});
 $('review').addEventListener('close',()=>{
   reviewed=null;
   const secret=$('command-form')?.querySelector('input[type=password]');
   if(secret)secret.value='';
   const focus=commandFormFocus;commandFormFocus=null;
-  if(focus?.isConnected)focus.focus();
+  if(focus?.isConnected)focus.focus();else if(actor)$('pane-title').focus({preventScroll:true});
 });
 async function saveVerified(artifact,maxEncoded=3*1024*1024) {
   if(typeof artifact?.base64!=='string'||!artifact.base64||artifact.base64.length>maxEncoded||

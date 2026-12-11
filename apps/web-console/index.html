@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="color-scheme" content="dark light">
+  <meta name="color-scheme" content="light dark">
   <title>Game Factory · 制片台</title>
   <link rel="stylesheet" href="/console/style.css">
   <script type="module" src="/console/app.mjs"></script>
@@ -32,21 +32,24 @@
         <span class="brand-mark"><svg aria-hidden="true"><use href="#i-brand"/></svg></span>
         <span><strong>Game Factory</strong><small>内部制片台</small></span>
       </a>
-      <nav aria-label="工作区">
-        <span class="nav-heading">工作区</span>
-        <a class="nav-link" href="#pipeline" aria-current="location"><svg aria-hidden="true"><use href="#i-board"/></svg>产线概览</a>
-        <a class="nav-link" href="#intake"><svg aria-hidden="true"><use href="#i-file"/></svg>提案与立项</a>
-        <a class="nav-link" href="#activity"><svg aria-hidden="true"><use href="#i-history"/></svg>活动记录</a>
-      </nav>
+      <details id="workspace-menu" class="rail-menu" open>
+        <summary>页面目录</summary>
+        <nav aria-label="工作区">
+          <span class="nav-heading">工作区</span>
+          <a class="nav-link" href="#pipeline" aria-current="location"><svg aria-hidden="true"><use href="#i-board"/></svg>制作队列</a>
+          <a class="nav-link" href="#intake"><svg aria-hidden="true"><use href="#i-file"/></svg>提案与立项</a>
+          <a class="nav-link" href="#activity"><svg aria-hidden="true"><use href="#i-history"/></svg>活动记录</a>
+        </nav>
+      </details>
       <div class="rail-bottom">
-        <div class="scope-card"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>内部 H5</strong><p>不开放外部租户、交易或真实付款。</p></div></div>
-        <button id="theme" class="button ghost full" type="button" aria-pressed="false"><svg aria-hidden="true"><use href="#i-sun"/></svg><span>切到浅色</span></button>
+        <div class="scope-note"><strong>内部 H5</strong><p>不开放外部租户、交易或真实付款。</p></div>
+        <button id="theme" class="button ghost full" type="button" aria-pressed="true"><svg aria-hidden="true"><use href="#i-moon"/></svg><span>切到深色</span></button>
       </div>
     </aside>
 
     <main id="main" class="workspace" tabindex="-1">
       <header class="topbar">
-        <div class="crumb"><span>工作区</span><span class="crumb-slash" aria-hidden="true">/</span><strong>制作总览</strong></div>
+        <div class="crumb"><span>工作区</span><span class="crumb-slash" aria-hidden="true">/</span><strong>内部 H5</strong></div>
         <div class="top-actions">
           <span id="connection" class="connection" role="status">正在连接</span>
           <button type="button" id="refresh" class="button icon" aria-label="刷新工作台" title="刷新工作台"><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
@@ -54,59 +57,55 @@
       </header>
 
       <div class="content">
-        <section id="pipeline" class="hero" aria-labelledby="page-title">
-          <div class="hero-pattern" aria-hidden="true"></div>
-          <div class="hero-copy"><p class="eyebrow"><span class="rule"></span>GAME FACTORY / INTERNAL</p><h1 id="page-title">从提案到试玩，<br>每一步都有证据。</h1>
-            <p>筛选候选、验证玩法、审核同一构建。<br class="desktop-break">在投入制作前，先证明这个点子值得做。</p>
-            <button type="button" class="button primary" data-jump="intake"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建提案批次</button>
-          </div>
-          <div class="hero-card" aria-label="首迭代检查点">
-            <span class="hero-card-note">WORKFLOW / 01</span>
-            <ol id="stages" class="stages">
-              <li><span>01</span><div><b>提案筛选</b><small>十个候选，最多锁定一个</small></div></li>
-              <li><span>02</span><div><b>灰盒构建</b><small>记录构建摘要与规则版本</small></div></li>
-              <li><span>03</span><div><b>对照采证</b><small>相同初态，验证不同选择</small></div></li>
-              <li><span>04</span><div><b>试玩与裁决</b><small>以实际试玩的构建为准</small></div></li>
-            </ol>
-          </div>
+        <section id="pipeline" class="page-intro" aria-labelledby="page-title">
+          <div><h1 id="page-title" tabindex="-1">内部制片台</h1><p>筛选提案，检查灰盒证据，再试玩同一构建并登记裁决。</p></div>
+          <button type="button" class="button primary" data-jump="intake"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建提案批次</button>
         </section>
 
         <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
-        <section class="stats" aria-label="产线指标" id="stats"><div class="metric skeleton"></div><div class="metric skeleton"></div><div class="metric skeleton"></div></section>
 
         <section class="panel" aria-labelledby="projects-title">
-          <div class="section-header"><div><p class="eyebrow">PRODUCTION</p><h2 id="projects-title">制作队列</h2><p>从每个项目打开检查点和对应的验收证据。</p></div><span class="pill" id="project-count">正在载入</span></div>
+          <div class="section-header"><div><h2 id="projects-title">制作队列</h2><p>打开项目查看当前检查点和证据。</p></div><span class="section-count" id="project-count">正在载入</span></div>
+          <div class="stats" role="group" aria-label="服务端队列统计" id="stats" aria-busy="true"><span class="hint">正在读取队列统计…</span></div>
           <div id="projects"><div class="empty">正在载入项目…</div></div>
+          <details class="pipeline-guide"><summary>查看制作顺序</summary>
+            <ol id="stages" class="stages" aria-label="标准制作顺序">
+              <li><b>提案筛选</b><small>十个候选，最多锁定一个</small></li>
+              <li><b>灰盒构建</b><small>登记构建摘要和规则版本</small></li>
+              <li><b>对照采证</b><small>验证同一初态下的不同选择</small></li>
+              <li><b>试玩与裁决</b><small>只依据实际试玩的构建</small></li>
+            </ol>
+          </details>
         </section>
 
         <section id="intake" class="panel" aria-labelledby="intake-title">
-          <div class="section-header"><div><p class="eyebrow">GREENLIGHT</p><h2 id="intake-title">提案与立项</h2><p>先过资格线，再排名。灰盒失败时结束该批，不递补。</p></div></div>
+          <div class="section-header"><div><h2 id="intake-title" tabindex="-1">提案与立项</h2><p>先过资格线，再排名。灰盒失败时结束该批，不递补。</p></div></div>
           <div id="intake-message" class="notice local-notice" role="status" hidden></div>
           <div class="intake-grid">
             <div class="intake-input">
-              <h3>准备一个完整批次</h3>
+              <h3>添加提案</h3>
               <p>导入含 10 个不同提案的 JSON；或用演示样本验证工作流。演示数据不代表市场调研。</p>
               <div class="row wrap"><button class="button" id="demo" type="button"><svg aria-hidden="true"><use href="#i-flask"/></svg>载入演示样本</button><label class="button file-button"><svg aria-hidden="true"><use href="#i-file"/></svg>导入 JSON<input id="file" class="sr-only" type="file" accept=".json,application/json"></label></div>
-              <details class="paste"><summary>粘贴 JSON</summary><label for="json-input" class="sr-only">提案 JSON</label><textarea id="json-input" rows="6" spellcheck="false" placeholder="粘贴候选数组，或 { &quot;candidates&quot;: [...] }"></textarea><button class="button" type="button" id="parse">预览提案</button></details>
+              <details class="paste"><summary>粘贴 JSON</summary><label for="json-input">提案 JSON</label><textarea id="json-input" rows="6" spellcheck="false" aria-describedby="json-help"></textarea><p id="json-help" class="hint">支持候选数组，或包含 <code>candidates</code> 的对象。</p><button class="button" type="button" id="parse">预览提案</button></details>
             </div>
-            <div class="intake-preview"><div class="row between"><h3>待提交提案</h3><span class="pill" id="draft-count">0 / 10</span></div><div id="draft" class="draft-list"><p class="hint">还没有提案。可载入一组已标注的演示样本。</p></div><div class="row wrap"><button id="submit-batch" class="button primary" type="button" disabled>提交批次<svg aria-hidden="true"><use href="#i-arrow"/></svg></button><button id="clear" class="button ghost" type="button" disabled>清空</button></div></div>
+            <div class="intake-preview"><div class="row between"><h3>待提交提案</h3><span class="section-count" id="draft-count" aria-live="polite">0 / 10</span></div><div id="draft" class="draft-list"><p class="hint">尚未添加提案。添加 10 项后才能提交。</p></div><div class="row wrap"><button id="submit-batch" class="button primary" type="button" disabled>提交批次<svg aria-hidden="true"><use href="#i-arrow"/></svg></button><button id="clear" class="button ghost" type="button" disabled>清空</button></div></div>
           </div>
           <div id="batches" class="batch-area"></div>
         </section>
 
         <section id="activity" class="panel" aria-labelledby="activity-title">
-          <div class="section-header"><div><p class="eyebrow">AUDIT TRAIL</p><h2 id="activity-title">活动记录</h2><p>服务端返回的真实记录，按新到旧显示。</p></div></div>
+          <div class="section-header"><div><h2 id="activity-title" tabindex="-1">活动记录</h2><p>按时间从新到旧排列。</p></div></div>
           <div id="events"><div class="empty">正在载入活动…</div></div>
         </section>
       </div>
-      <footer class="footer">Game Factory <span>内部 H5 · v0.1</span></footer>
+      <footer class="footer"><span>Game Factory</span><span>内部 H5 · v0.1</span><p class="mobile-scope">不开放外部租户、交易或真实付款。</p></footer>
     </main>
   </div>
 
   <dialog id="drawer" class="drawer" aria-labelledby="drawer-title">
-    <header class="drawer-header"><div><p class="eyebrow">PROJECT DETAIL</p><h2 id="drawer-title">项目详情</h2></div><button class="button icon" type="button" id="close-drawer" aria-label="关闭项目详情"><svg aria-hidden="true"><use href="#i-x"/></svg></button></header>
+    <header class="drawer-header"><div><span class="eyebrow">项目详情</span><h2 id="drawer-title">项目详情</h2></div><button class="button icon" type="button" id="close-drawer" aria-label="关闭项目详情"><svg aria-hidden="true"><use href="#i-x"/></svg></button></header>
     <div id="drawer-body"></div>
   </dialog>
-  <dialog id="confirmation" class="confirmation" aria-labelledby="confirm-title"><form method="dialog" id="confirm-form"><p class="eyebrow">HUMAN DECISION</p><h2 id="confirm-title">确认裁决</h2><p id="confirm-info"></p><div id="confirmation-message" class="notice local-notice" role="status" hidden></div><label for="reason">裁决依据</label><textarea id="reason" name="reason" required maxlength="500" rows="4" placeholder="写下你观察到的结果，以及这个决定的理由。"></textarea><div class="row end"><button type="button" class="button" id="cancel-decision">取消</button><button type="submit" class="button primary" id="confirm-decision">确认提交</button></div></form></dialog>
+  <dialog id="confirmation" class="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-info"><form method="dialog" id="confirm-form"><h2 id="confirm-title">确认裁决</h2><p id="confirm-info"></p><div id="confirmation-message" class="notice local-notice" role="status" hidden></div><label for="reason">裁决依据</label><textarea id="reason" name="reason" required maxlength="500" rows="4" aria-describedby="reason-hint"></textarea><p id="reason-hint" class="hint">写下你实际观察到的结果和决定理由。</p><div class="row end"><button type="button" class="button" id="cancel-decision">取消</button><button type="submit" class="button primary" id="confirm-decision">确认提交</button></div></form></dialog>
 </body>
 </html>

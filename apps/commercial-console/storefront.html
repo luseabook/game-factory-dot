@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer"><title>游戏交易市集 · Game Factory</title>
+  <link rel="stylesheet" href="/commercial/ui-tokens.css"><link rel="stylesheet" href="/commercial/storefront.css"><script type="module" src="/commercial/storefront.mjs"></script>
+</head>
+<body>
+  <a class="skip" href="#market-catalog">跳到挂牌目录</a>
+  <header class="mast"><div class="wrap mast-inner">
+    <a href="/storefront/" class="brand" aria-label="Game Factory 市集首页">Game Factory</a>
+    <nav aria-label="市集导航"><a href="#market-catalog">挂牌目录</a><a href="#market-orders">我的订单</a><a href="/commercial/">商业工作台</a></nav>
+    <button type="button" id="storefront-theme" class="button plain theme" aria-label="深色主题" aria-pressed="false">深色</button>
+  </div></header>
+  <main class="wrap market-main">
+    <header class="page-head"><h1 id="market-title">游戏交易市集</h1><p>浏览公开挂牌。验证买家身份后，可锁单并查看订单。</p></header>
+
+    <section class="catalog section" id="market-catalog" aria-labelledby="catalog-title" tabindex="-1">
+      <header class="section-head"><h2 id="catalog-title">挂牌目录</h2><p>只显示当前允许公开浏览的挂牌。</p></header>
+      <form id="market-search" class="search" autocomplete="off" role="search">
+        <div class="field search-field"><label for="search-query">搜索挂牌</label><input id="search-query" type="search" placeholder="挂牌代号" maxlength="80"></div>
+        <div class="field"><label for="search-sku">授权 SKU</label><select id="search-sku"><option value="">全部</option><option value="A">SKU A</option><option value="B">SKU B</option></select></div>
+        <button class="button dark" type="submit">搜索</button><button class="button plain" id="clear-search" type="button">清除</button>
+      </form>
+      <p id="catalog-state" class="line-status" role="status" aria-live="polite">正在读取挂牌目录…</p>
+      <table class="record-table catalog-table" aria-label="挂牌结果" role="table" id="listing-table" hidden>
+        <thead role="rowgroup"><tr role="row"><th scope="col">挂牌代号</th><th scope="col">授权 SKU</th><th scope="col">挂牌价格</th><th scope="col">授权披露</th><th scope="col">操作</th></tr></thead>
+        <tbody id="listing-grid" role="rowgroup"></tbody>
+      </table>
+      <div class="catalog-actions"><button type="button" id="catalog-next" class="button plain" hidden>加载更多挂牌</button></div>
+    </section>
+
+    <section class="orders section" id="market-orders" aria-labelledby="orders-title">
+      <header class="section-head"><h2 id="orders-title">我的订单</h2><p>只显示当前买家身份有权查看的订单。</p></header>
+      <div id="sign-in" class="order-panel">
+        <div><h3>验证买家身份</h3><p>锁单或查看订单时，使用管理员签发的租户访问令牌。</p></div>
+        <form id="sign-in-form" autocomplete="off" novalidate><div class="field"><label for="buyer-token">租户访问令牌</label><input type="password" id="buyer-token" required minlength="32" maxlength="18000" autocomplete="off" autocapitalize="off" spellcheck="false"></div><button class="button dark" id="sign-in-submit" type="submit">验证身份</button></form>
+      </div>
+      <div id="verified-account" class="order-panel" hidden><h3 id="buyer-identity">已验证</h3><div class="button-group"><button class="button plain" id="refresh-orders" type="button">刷新订单</button><button class="button plain" id="sign-out" type="button">退出</button></div></div>
+      <p id="order-state" class="line-status" role="status" aria-live="polite"></p>
+      <table class="record-table order-table" aria-label="可查看的订单" role="table" id="order-table" hidden>
+        <thead role="rowgroup"><tr role="row"><th scope="col">挂牌代号</th><th scope="col">订单状态</th><th scope="col">冻结价格</th><th scope="col">操作</th></tr></thead>
+        <tbody id="order-grid" role="rowgroup"></tbody>
+      </table>
+      <div id="order-pages" class="catalog-actions"></div>
+      <section id="order-detail" class="order-detail" aria-labelledby="order-detail-title" hidden><header class="section-head"><h3 id="order-detail-title" tabindex="-1">订单进度</h3><button type="button" id="close-order" class="button plain">收起订单</button></header><p id="order-detail-copy"></p><dl id="order-detail-facts" class="facts"></dl><div id="order-next-actions" class="button-group"></div></section>
+    </section>
+
+    <details class="rules" id="buying-rules"><summary>锁单与交割说明</summary>
+      <ol><li>核对挂牌价格、授权披露和获准公开的预告。</li><li>提交买家资格凭据后，锁单只冻结挂牌和条款，不扣款。</li><li>在订单页分别查看合同、经核验的款项和项目交割状态。本页不向机构发起付款。</li></ol>
+    </details>
+  </main>
+  <footer class="footer"><div class="wrap">目录与订单状态以服务端回执为准</div></footer>
+
+  <dialog id="listing-detail" aria-labelledby="listing-title">
+    <div class="dialog-shell"><header class="dialog-head"><h2 id="listing-title" tabindex="-1">挂牌详情</h2><button type="button" id="close-listing" aria-label="关闭挂牌详情" class="button plain">关闭</button></header>
+      <p id="listing-state" class="line-status" role="status" aria-live="polite"></p>
+      <div id="listing-body" hidden>
+        <dl id="listing-facts" class="facts"></dl>
+        <section id="public-clip" class="preview" aria-labelledby="clip-title"><h3 id="clip-title">公开预告</h3><p id="clip-state" class="line-status">正在核对公开预告…</p><button id="load-clip" class="button plain" type="button" hidden>播放公开预告</button><img id="clip-image" alt="挂牌获准公开的游戏预告" width="854" height="480" hidden></section>
+        <section class="checkout" aria-labelledby="checkout-title"><h3 id="checkout-title">申请锁单</h3><p id="checkout-gate" class="line-status"></p>
+          <button id="login-to-buy" type="button" class="button plain" hidden>前往验证身份</button>
+          <form id="lock-form" autocomplete="off" hidden>
+            <div class="field"><label for="buyer-proof">买方资格凭据编号</label><input id="buyer-proof" type="text" maxlength="160" required spellcheck="false" autocapitalize="off" aria-describedby="proof-help"><p id="proof-help">使用此环境已签发的凭据编号，请不要粘贴合同、令牌或付款资料。</p></div>
+            <label class="check"><input id="lock-accept" type="checkbox" required>我已核对当前挂牌、价格和授权披露。确认仅锁定，不付款。</label>
+            <div class="button-group confirm-actions"><button id="cancel-listing" class="button plain" type="button">取消</button><button id="lock-submit" class="button dark" type="submit" disabled>确认锁单（不付款）</button></div>
+          </form>
+        </section>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="order-review" aria-labelledby="order-review-title">
+    <form id="order-step-form" class="dialog-shell" autocomplete="off">
+      <header class="dialog-head"><h2 id="order-review-title">复核订单步骤</h2><button id="close-order-review" class="button plain" type="button" aria-label="关闭订单复核">关闭</button></header>
+      <p id="order-step-explainer"></p><dl id="order-review-facts" class="facts"></dl>
+      <div class="field" id="contract-field" hidden><label for="contract-ref">已生效合同凭据编号</label><input id="contract-ref" type="text" maxlength="160" spellcheck="false" autocapitalize="off"><p>仅提交当前订单已获授权的凭据编号，不上传合同或付款资料。</p></div>
+      <p id="order-review-state" class="line-status" role="status" aria-live="polite"></p>
+      <div class="button-group confirm-actions"><button id="cancel-order-review" class="button plain" type="button">取消</button><button id="order-step-submit" type="submit" class="button dark">确认</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

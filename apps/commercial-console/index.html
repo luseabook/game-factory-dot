@@ -1,10 +1,14 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="color-scheme" content="dark light"><meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark"><meta name="theme-color" content="#f3f5f8"><meta name="referrer" content="no-referrer">
   <title>Game Factory · 商业控制台</title>
-  <link rel="stylesheet" href="/commercial/style.css"><script type="module" src="/commercial/app.mjs"></script>
+  <link rel="stylesheet" href="/commercial/ui-tokens.css">
+  <link rel="stylesheet" href="/commercial/style.css">
+  <link rel="stylesheet" href="/commercial/project-workflow.css">
+  <link rel="stylesheet" href="/commercial/ops-dashboard.css">
+  <link rel="stylesheet" href="/commercial/tenants.css"><script type="module" src="/commercial/app.mjs"></script>
 </head>
 <body>
   <a class="skip" href="#main">跳到主内容</a>
@@ -27,48 +31,70 @@
   </svg>
 
   <div class="shell">
-    <aside class="sidebar">
-      <a class="brand" href="#production" aria-label="Game Factory 商业控制台"><span class="brand-mark"><svg aria-hidden="true"><use href="#i-mark"/></svg></span><span><strong>Game Factory</strong><small>商业控制台</small></span></a>
-      <nav id="nav" aria-label="模块">
-        <span class="nav-caption">工作区</span>
-        <a href="#production" data-pane="production" aria-current="page"><svg aria-hidden="true"><use href="#i-production"/></svg>生产</a>
+    <aside class="sidebar" id="main-sidebar" data-nav-open="false">
+      <a class="brand" href="#projects" aria-label="Game Factory 商业控制台"><span class="brand-mark"><svg aria-hidden="true"><use href="#i-mark"/></svg></span><span><strong>Game Factory</strong><small>商业控制台</small></span></a>
+      <button id="menu-toggle" type="button" class="button ghost" aria-controls="nav" aria-expanded="false">工作台目录</button>
+      <nav id="nav" aria-label="工作台目录">
+        <span class="nav-caption">制作</span>
+        <a href="#projects" data-pane="projects" aria-current="page"><svg aria-hidden="true"><use href="#i-production"/></svg>项目流程</a>
+        <a href="#production" data-pane="production"><svg aria-hidden="true"><use href="#i-production"/></svg>生产</a>
         <a href="#blueprint" data-pane="blueprint"><svg aria-hidden="true"><use href="#i-blueprint"/></svg>蓝图与产物</a>
         <a href="#qa" data-pane="qa"><svg aria-hidden="true"><use href="#i-shield"/></svg>实包采证</a>
         <a href="#art" data-pane="art"><svg aria-hidden="true"><use href="#i-art"/></svg>素材权利</a>
         <a href="#runner" data-pane="runner"><svg aria-hidden="true"><use href="#i-runner"/></svg>执行节点</a>
+        <span class="nav-caption">交付与交易</span>
         <a href="#delivery" data-pane="delivery"><svg aria-hidden="true"><use href="#i-delivery"/></svg>交割与材料</a>
         <a href="#stream" data-pane="stream"><svg aria-hidden="true"><use href="#i-stream"/></svg>私有试玩</a>
         <a href="#release" data-pane="release"><svg aria-hidden="true"><use href="#i-release"/></svg>发布放行</a>
         <a href="#buyer" data-pane="buyer"><svg aria-hidden="true"><use href="#i-stream"/></svg>买家试玩</a>
         <a href="#market" data-pane="market"><svg aria-hidden="true"><use href="#i-market"/></svg>资产交易</a>
+        <a href="/storefront/" id="storefront-link"><svg aria-hidden="true"><use href="#i-market"/></svg>买家商城</a>
+        <span class="nav-caption">工作区管理</span>
+        <a href="#tenants" data-pane="tenants"><svg aria-hidden="true"><use href="#i-shield"/></svg>租户与成员</a>
+        <a href="#ops" data-pane="ops"><svg aria-hidden="true"><use href="#i-runner"/></svg>运营看板</a>
         <a href="#billing" data-pane="billing"><svg aria-hidden="true"><use href="#i-billing"/></svg>积分账本</a>
       </nav>
-      <footer class="side-footer"><button id="theme" class="button ghost wide" type="button" aria-pressed="false"><svg aria-hidden="true"><use href="#i-sun"/></svg><span>切到浅色</span></button></footer>
+      <footer class="side-footer"><button id="theme" class="button ghost wide" type="button" aria-pressed="false"><svg aria-hidden="true"><use href="#i-sun"/></svg><span>切到深色</span></button></footer>
     </aside>
 
     <main id="main" class="workspace" tabindex="-1">
-      <header class="topbar"><div><span>工作区</span><span aria-hidden="true"> / </span><strong id="crumb">商业控制台</strong></div><div class="row wrap"><span id="account-tag" class="tag" hidden></span><button id="logout" class="button ghost" type="button" hidden>退出</button></div></header>
-      <div class="content">
-        <section class="hero" aria-labelledby="title">
-          <div><p class="eyebrow">GAME FACTORY / CONTROL PLANE</p><h1 id="title">商业控制台</h1><p>同一构建、清楚的权限、可核对的回执。<br>生产、交付与交易分开审批，不以按钮代替验收。</p></div>
-          <div class="stage-box"><p class="eyebrow">RELEASE STATUS</p><strong id="stage">正在读取环境</strong><p id="stage-detail">能力以服务端返回为准。</p><button id="check" class="button" type="button"><svg aria-hidden="true"><use href="#i-refresh"/></svg>刷新能力</button></div>
+      <header class="topbar">
+        <div class="topbar-inner wrap-page">
+          <div class="crumbs"><span>工作台</span><span aria-hidden="true">/</span><strong id="crumb">商业控制台</strong></div>
+          <div class="row wrap"><span id="account-tag" class="tag" hidden></span><button id="logout" class="button ghost" type="button" hidden>退出</button></div>
+        </div>
+      </header>
+      <div class="content wrap-page">
+        <section class="workspace-context" aria-label="运行环境">
+          <div class="context-heading"><h1 id="title">商业工作台</h1><p id="stage-detail">正在读取开放能力</p></div>
+          <div class="environment-tools"><strong id="stage">读取环境中</strong><button id="check" class="button ghost" type="button"><svg aria-hidden="true"><use href="#i-refresh"/></svg>刷新环境</button></div>
         </section>
         <div id="feedback" class="notice" role="status" aria-live="polite" hidden></div>
 
         <section id="login" class="panel login" aria-labelledby="login-title">
-          <div class="heading"><div><p class="eyebrow">VERIFIED ACCESS</p><h2 id="login-title">进入租户工作区</h2><p>使用该租户签发的访问令牌。只保存在当前浏览器会话，不放入链接或显示在回执中。</p></div><span class="square"><svg aria-hidden="true"><use href="#i-shield"/></svg></span></div>
-          <form id="login-form" autocomplete="off"><label for="token">租户访问令牌</label><div class="row wrap"><input id="token" type="password" required minlength="32" maxlength="18000" autocomplete="off" spellcheck="false" aria-describedby="token-help"><button id="login-button" type="submit" class="button primary">验证并进入<svg aria-hidden="true"><use href="#i-arrow"/></svg></button></div><p id="token-help" class="quiet">没有令牌时请联系该环境的管理员；此页面不签发令牌。</p></form>
+          <div class="heading"><div><h2 id="login-title">登录工作区</h2><p>使用租户签发的访问令牌</p></div></div>
+          <form id="login-form" autocomplete="off"><label for="token">租户访问令牌</label><div class="row wrap"><input id="token" type="password" required minlength="32" maxlength="18000" autocomplete="off" spellcheck="false" aria-describedby="token-help"><button id="login-button" type="submit" class="button primary">验证并进入<svg aria-hidden="true"><use href="#i-arrow"/></svg></button></div><p id="token-help" class="quiet">没有令牌？请联系工作区管理员。</p></form>
         </section>
+        <section id="tenant-enrollment" class="panel login" hidden></section>
         <div id="authenticated" hidden>
-          <section class="panel account-panel" aria-labelledby="account-title"><div class="heading"><div><p class="eyebrow">IDENTITY &amp; CAPABILITIES</p><h2 id="account-title">租户与能力</h2><p id="account-summary"></p></div></div><div id="gates" class="gates"></div></section>
+          <details class="account-panel">
+            <summary>查看身份和开放能力</summary>
+            <p id="account-summary" class="quiet"></p>
+            <div id="gates" class="gates" aria-label="服务端开放能力"></div>
+          </details>
           <section class="panel" id="pane" aria-labelledby="pane-title">
-            <div class="heading"><div><p id="pane-kicker" class="eyebrow"></p><h2 id="pane-title" tabindex="-1"></h2><p id="pane-caption"></p></div><button id="reload-pane" class="button" type="button"><svg aria-hidden="true"><use href="#i-refresh"/></svg>读取最新记录</button></div>
+            <div class="heading"><div><p id="pane-kicker" class="eyebrow" hidden></p><h1 id="pane-title" tabindex="-1"></h1><p id="pane-caption"></p></div><button id="reload-pane" class="button" type="button"><svg aria-hidden="true"><use href="#i-refresh"/></svg>读取最新记录</button></div>
             <div id="pane-notice" class="scope"></div>
+            <div id="project-return" class="scope action-context" hidden><button id="back-to-project" type="button" class="button">返回项目流程</button><span id="project-context-text" class="quiet"></span></div>
+            <section id="project-workflow" hidden></section>
+            <section id="tenant-workspace" hidden></section>
+            <p id="tenant-unavailable" class="notice" hidden></p>
+            <section id="ops-dashboard" hidden></section>
             <section id="stream-player" class="stream-player" aria-labelledby="stream-title" hidden>
-              <div class="heading"><div><p class="eyebrow">PRIVATE STAGING / FRAME PREVIEW</p><h3 id="stream-title">私有试玩窗口</h3><p id="stream-state" role="status" aria-live="polite"></p></div><button id="stream-close" type="button" class="button">结束试玩</button></div>
+              <div class="heading"><div><h3 id="stream-title">私有试玩窗口</h3><p id="stream-state" role="status" aria-live="polite"></p></div><button id="stream-close" type="button" class="button">结束试玩</button></div>
               <div class="stream-grid"><div class="stream-screen"><img id="stream-image" alt="服务器生成的私有试玩画面" hidden><p id="stream-empty">尚无可核验画面。</p></div>
                 <div class="stream-actions"><dl class="record"><div><dt>试玩场景</dt><dd id="stream-scenario">—</dd></div><div><dt>构建</dt><dd id="stream-build">—</dd></div><div><dt>反馈</dt><dd id="stream-result" aria-live="polite">—</dd></div></dl>
-                <div class="row wrap"><button id="stream-direct" type="button" class="button primary" disabled>直行</button><button id="stream-bank" type="button" class="button" disabled>绕行</button><button id="stream-reset" type="button" class="button ghost" disabled>重置</button></div></div></div>
+                <div class="row wrap"><button id="stream-direct" type="button" class="button" disabled>直行</button><button id="stream-bank" type="button" class="button" disabled>绕行</button><button id="stream-reset" type="button" class="button ghost" disabled>重置</button></div></div></div>
             </section>
             <section id="buyer-screen" class="stream-player" aria-labelledby="buyer-title" hidden>
               <div class="heading"><div><h3 id="buyer-title">买家私有试玩</h3><p id="buyer-state" role="status" aria-live="polite"></p></div>
@@ -83,17 +109,17 @@
           </section>
         </div>
       </div>
-      <footer class="workspace-footer">Game Factory <span>按服务端回执显示 · 不承诺自动放行</span></footer>
+      <footer class="workspace-footer wrap-page">Game Factory · 商业工作台</footer>
     </main>
   </div>
 
   <dialog id="review" aria-labelledby="review-title" class="review">
     <form id="review-form" autocomplete="off">
-      <div class="heading"><div><p class="eyebrow">EXPLICIT REVIEW</p><h2 id="review-title">复核这项操作</h2></div><button id="close-review" type="button" class="button icon" aria-label="关闭复核"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="heading"><div><h2 id="review-title">复核这项操作</h2></div><button id="close-review" type="button" class="button icon" aria-label="关闭复核"><svg aria-hidden="true"><use href="#i-x"/></svg></button></div>
       <p id="review-info">核对目标和用途后再提交，以服务端回执为准。</p>
       <dl id="review-summary" class="record"></dl>
       <div id="review-feedback" class="notice" aria-live="polite" role="status" hidden></div>
-      <div class="row end wrap"><button id="cancel-review" type="button" class="button">取消</button><button id="submit-review" type="submit" class="button primary">确认提交</button></div>
+      <div class="row end wrap"><button id="cancel-review" type="button" class="button">返回修改</button><button id="submit-review" type="submit" class="button primary">确认提交</button></div>
     </form>
   </dialog>
 </body>

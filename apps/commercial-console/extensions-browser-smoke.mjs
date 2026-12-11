@@ -90,7 +90,11 @@ try{
   await page.locator('#login-button').click();
   await page.locator('#authenticated').waitFor();
   const fill=(key,value)=>page.locator('#arg-'+key).fill(String(value));
-  const jump=async section=>page.locator('[data-pane="'+section+'"]').click();
+  const jump=async section=>{
+    const toggle=page.locator('#menu-toggle');
+    if(await toggle.isVisible()&&await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+    await page.locator('[data-pane="'+section+'"]').click();
+  };
   const pick=async cmd=>page.locator('#command-select').selectOption(cmd);
   async function submit(cmd){
     await page.locator('#review-command').click();
@@ -121,9 +125,20 @@ try{
   await jump('buyer');
   assert.equal(await page.locator('#command-select option[value="buyerpreview.open"]').isDisabled(),true);
   await page.locator('#buyer-screen').waitFor({state:'hidden'});
-  await jump('production');await pick('production.register_blueprint');
-  await fill('projectId',blueprintProject.id);await fill('versionId',blueprintProject.versionId);await fill('revision',blueprintProject.revision);await fill('artifactId',artifact.id);
+  await jump('projects');
+  await page.locator('[data-wf-project="'+blueprintProject.id+'"]').click();
+  await page.getByRole('button',{name:'绑定此蓝图',exact:true}).click();
+  assert.equal(await page.locator('#command-select').inputValue(),'production.register_blueprint');
+  assert.equal(await page.locator('#arg-projectId').inputValue(),blueprintProject.id);
+  assert.equal(await page.locator('#arg-versionId').inputValue(),blueprintProject.versionId);
+  assert.equal(await page.locator('#arg-artifactId').inputValue(),artifact.id);
+  assert.equal(await page.locator('#review').isVisible(),false,'prefill may not auto-submit');
   const linked=await submit('production.register_blueprint');
+  await page.locator('#back-to-project').click();
+  await page.locator('[data-wf-title]').waitFor();
+  await jump('ops');
+  await page.locator('#ops-dashboard[data-state="ready"]').waitFor();
+  assert.equal(await page.locator('#pane-grid').isVisible(),false);
   assert.equal(linked.project.revision,blueprintProject.revision+1);
 
   await jump('stream');await pick('stream.open');
@@ -144,7 +159,7 @@ try{
   assert.equal(status.session.phase,'CLOSED');
   assert.equal(await page.locator('#command-select option[value="release.propose"]').isDisabled(),true);
   assert.deepEqual(errors,[]);
-  console.log(JSON.stringify({status:'COMMERCIAL_EXTENSIONS_UI_PASS',browser:browser.version(),signedArtifact:true,streamFrame:true,streamClosedOnNavigation:true,releaseUnconfiguredDenied:true,fixturesOnly:true}));
+  console.log(JSON.stringify({status:'COMMERCIAL_EXTENSIONS_UI_PASS',browser:browser.version(),signedArtifact:true,projectWorkflowPrefill:true,operatorDashboard:true,streamFrame:true,streamClosedOnNavigation:true,releaseUnconfiguredDenied:true,fixturesOnly:true}));
 }finally{
   await browser?.close();
   if(child?.exitCode===null&&child.signalCode===null){child.kill();await once(child,'exit');}

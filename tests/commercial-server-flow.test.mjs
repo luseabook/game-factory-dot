@@ -24,7 +24,7 @@ async function availablePort(){
 for(const mode of ['delivery','market','revocation'])test('commercial HTTP: scoped Runner production and '+mode,{timeout:25000},async t=>{
   const folder=await mkdtemp(join(tmpdir(),'game-factory-commercial-'));
   const port=await availablePort(),uri='http://127.0.0.1:'+port;
-  const specs=[['owner','owner'],['coder','operator'],['producer','reviewer'],['jury','reviewer'],['worker','worker'],['other','owner','second'],['processor','provider','payments-test']];
+  const specs=[['owner','owner'],['coder','operator'],['producer','reviewer'],['jury','reviewer'],['worker','worker'],['other','owner','second'],['other-peer','owner','second'],['processor','provider','payments-test']];
   const actors=Object.fromEntries(specs.map(([userId,role,tenantId='first'])=>[userId,{userId,role,tenantId,token:randomBytes(32).toString('base64url')}]));
   const identities=join(folder,'identities.json');
   await writeFile(identities,JSON.stringify({principals:Object.values(actors).map(({token,...p})=>({...p,tokenHash:hash(token)}))}),{mode:0o600});
@@ -54,6 +54,9 @@ for(const mode of ['delivery','market','revocation'])test('commercial HTTP: scop
     return out;
   }
   await send(null,'account.me',{},401,'AUTH_REQUIRED');
+  assert.equal((await fetch(uri+'/storefront/api/listings')).status,404,'public catalog is off by default');
+  assert.equal((await fetch(uri+'/commercial/enroll',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,404);
+  assert.equal((await fetch(uri+'/commercial/client.test.mjs')).status,404,'test scripts are not served to clients');
   const [{buildSha256,sourceCommit,rulesetId}]=(await send('owner','account.templates')).templates;
   const archive=collectBuild(join(root,'packages/graybox'));assert.equal(archive.sha256,buildSha256);
   let {project}=await send('owner','production.intake',{batchId:'commercial-smoke',candidates:demoCandidates(),coderId:'coder'});
@@ -121,25 +124,72 @@ for(const mode of ['delivery','market','revocation'])test('commercial HTTP: scop
     ({release}=await send('owner','release.approve',{releaseId:release.id,revision:release.revision,reason:'Fixture owner approval'}));
     assert.equal(release.eligible,true);
     const {listing}=await send('owner','market.publish',{projectId:project.id,buildSha256,evidenceRef:'test-listing'});
+    authority.storefrontEnabled=true;
+    authority.storefrontListings=[{...binding,listingId:listing.id,approved:true,validUntil:Date.now()+600000}];
+    if(mode==='market'&&process.env.FACTORY_STOREFRONT_BROWSER==='1'){
+      authority.buyerPreviewEnabled=true;authority.buyerPublicEnabled=true;
+      authority.previewRights=[{listingId:listing.id,tenantId:'first',ownerEpoch:project.ownerEpoch,buildSha256,
+        licensed:true,licenseSha256:hash('local-ui-preview-fixture'),reference:'test-clip',validUntil:Date.now()+600000}];
+    }
     authority.buyers={'test-buyer':{approved:true,listingId:listing.id,buyerTenantId:'second',buildSha256,acceptsPriorFullProjectGrant:true}};
     await start(authority);
+    const publicPath='/storefront/api/listings';
+    const publicList=await fetch(uri+publicPath+'?q='+encodeURIComponent('测试')).then(r=>r.json());
+    assert.deepEqual(publicList.listings.map(x=>x.id),[listing.id]);
+    const publicCard=(await fetch(uri+publicPath+'/'+listing.id).then(r=>r.json())).listing;
+    assert.equal(publicCard.priceMinor,2000);
+    assert.equal(publicCard.codename,'测试代号');
+    assert.ok(!Object.hasOwn(publicCard,'sellerTenantId')&&!Object.hasOwn(publicCard,'evidenceRef')&&!Object.hasOwn(publicCard,'packageSha256'));
+    assert.equal((await fetch(uri+publicPath+'?limit=1&limit=2')).status,422);
     if(mode==='revocation'){
       await send('owner','release.revokeEvidence',{evidenceId:evidenceIds[0],reason:'Local fixture revoked before lock'});
       await send('other','market.lock',{listingId:listing.id,revision:listing.revision,evidenceRef:'test-buyer'},403,'MARKET_EVIDENCE_REQUIRED');
+      assert.equal((await fetch(uri+publicPath+'/'+listing.id)).status,404,'a revocation must withdraw the public detail without a cache');
       return;
     }
-    let {order}=await send('other','market.lock',{listingId:listing.id,revision:listing.revision,evidenceRef:'test-buyer'});
+    let order;
+    if(process.env.FACTORY_STOREFRONT_BROWSER==='1'){
+      const clip=await send('owner','buyerpreview.publish_clip',{listingId:listing.id,licenseRef:'test-clip'});
+      assert.equal(clip.published,true);
+      const {exerciseStorefront}=await import('../apps/commercial-console/storefront-browser-smoke.mjs');
+      const ui=await exerciseStorefront({origin:uri,listingId:listing.id,codename:'测试代号',
+        buyerToken:actors.other.token,otherToken:actors.owner.token,peerToken:actors['other-peer'].token,previewExpected:true,evidenceRef:'test-buyer'});
+      assert.ok(ui?.order?.id,'the browser must complete a real lock in the fixture');
+      const locked=await send('other','market.status',{orderId:ui.order.id});
+      assert.equal(locked.history.filter(h=>h.type==='ORDER_LOCKED').length,1,'retry cannot create a second lock journal entry');
+      ({order}=locked);
+    }else{
+      const {purchase}=await send('other','storefront.lock',{listingId:listing.id,revision:listing.revision,evidenceRef:'test-buyer'});
+      assert.ok(!Object.hasOwn(purchase,'manifest')&&!Object.hasOwn(purchase,'sellerTenantId'),'storefront lock only returns safe projection');
+      ({order}=await send('other','market.status',{orderId:purchase.id}));
+    }
+    assert.equal((await fetch(uri+publicPath+'/'+listing.id)).status,404);
+    const buyerPurchases=await send('other','storefront.purchases',{});
+    assert.equal(buyerPurchases.purchases[0].id,order.id);
+    await send('other-peer','storefront.purchase',{orderId:order.id},404);
+    await send('owner','storefront.purchase',{orderId:order.id},404);
     authority.contracts={'test-contract':{effective:true,permitsTransfer:true,orderId:order.id,manifestSha256:order.manifestSha256,
       buyerTenantId:'second',sellerTenantId:'first',buildSha256,contractId:'fixture-contract'}};
     await start(authority);
-    ({order}=await send('owner','market.contract',{orderId:order.id,revision:order.revision,evidenceRef:'test-contract'}));
-    const {instruction}=await send('other','market.payment',{orderId:order.id,revision:order.revision,kind:'COLLECT'});
+    const currentOrder={orderId:order.id,revision:order.revision};
+    await send('other-peer','storefront.record_contract',{...currentOrder,evidenceRef:'test-contract'},404);
+    const contracted=await send('other','storefront.record_contract',{...currentOrder,evidenceRef:'test-contract'});
+    assert.equal(contracted.purchase.contractStatus,'EFFECTIVE');
+    await send('other','storefront.request_payment',currentOrder,409);
+    const paid=await send('other','storefront.request_payment',{orderId:order.id,revision:contracted.purchase.revision});
+    assert.equal(paid.purchase.paymentStatus,'PENDING');
+    assert.ok(!Object.hasOwn(paid,'instruction'));
+    const {instructions}=await send('other','market.status',{orderId:order.id});
+    assert.equal(instructions.length,1);
+    const [instruction]=instructions;
     const pay={providerId,receiptId:'test-only-receipt',instructionId:instruction.id,orderId:order.id,kind:instruction.kind,result:'SUCCEEDED',amountMinor:instruction.amountMinor,currency:'CNY'};
     const signature=createHmac('sha256',Buffer.from(secretHex,'hex')).update('game-factory-v1\n').update(canon(pay)).digest('hex');
     await send('processor','market.receipt',{payload:pay,signature});
     ({order}=await send('owner','market.status',{orderId:order.id}));
     ({order}=await send('owner','market.confirm',{orderId:order.id,revision:order.revision}));
-    ({order}=await send('other','market.confirm',{orderId:order.id,revision:order.revision}));
+    const confirmed=await send('other','storefront.confirm_transfer',{orderId:order.id,revision:order.revision});
+    assert.equal(confirmed.purchase.buyerConfirmed,true);
+    ({order}=await send('other','market.status',{orderId:order.id}));
     ({order}=await send('owner','market.transfer',{orderId:order.id,revision:order.revision}));
     assert.equal(order.state,'MOVED');
     const verified=await send('other','production.get',{projectId:project.id});

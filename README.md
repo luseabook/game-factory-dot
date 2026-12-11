@@ -15,7 +15,7 @@ npm start
 
 ## 商业预生产工作台
 
-另有独立身份与 SQLite 的商业预生产入口。执行 `npm run init:commercial` 创建本地身份，再执行 `npm run start:commercial`。入口 `http://127.0.0.1:4180/commercial/`。详见 [商业预生产手册](docs/commercial-runbook.md) 与 [交易控制面](docs/commercial-market.md)。从此入口可以查看产线、节点、积分、权限、交付和订单。外部供应商、未登记工件、收款、互联网开放和渠道提交不会自动启用。
+另有独立身份与 SQLite 的商业预生产入口。执行 `npm run init:commercial` 创建本地身份，再执行 `npm run start:commercial`。入口 `http://127.0.0.1:4180/commercial/`。详见 [商业预生产手册](docs/commercial-runbook.md) 与 [交易控制面](docs/commercial-market.md)。 [项目 UI 规范](docs/ui-standard.md)定义验收门槛，[前端操作路径与权限](docs/commercial-ui.md) 覆盖项目、买家商城、成员和运营看板。从此入口可以查看产线、节点、积分、权限、交付和订单。外部供应商、未登记工件、收款、互联网开放和渠道提交不会自动启用。
 
 ## 走一遍真实流程
 

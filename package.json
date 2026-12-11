@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node apps/control-plane/server.mjs",
     "test": "node --test",
+    "test:ui-standard": "node scripts/ui-acceptance.mjs",
     "test:browser": "node scripts/browser-preflight.mjs",
     "test:console": "node apps/web-console/browser-smoke.mjs",
     "start:commercial": "node apps/commercial-server/server.mjs",

@@ -26,13 +26,13 @@ export function createCommercialEdge({origin,backend,key,cert,rate=600,clock=Dat
     if(req.headers.host!==front.host)return reject(res,421,'Unexpected authority');
     if(!req.url?.startsWith('/')||req.url.startsWith('//')||req.url.includes('\\')||req.url.length>4000)return reject(res,400,'Invalid request path');
     const u=new URL(req.url,front);
-    if(u.origin!==front.origin||!(u.pathname==='/'||u.pathname==='/commercial'||u.pathname.startsWith('/commercial/'))||
+    if(u.origin!==front.origin||!(u.pathname==='/'||u.pathname==='/commercial'||u.pathname.startsWith('/commercial/')||u.pathname==='/storefront'||u.pathname==='/storefront/'||u.pathname==='/storefront/api/listings'||u.pathname.startsWith('/storefront/api/listings/'))||
        !['GET','HEAD','POST'].includes(req.method))return reject(res,404,'Route unavailable');
     if(req.headers.origin&&req.headers.origin!==front.origin)return reject(res,403,'Cross-origin requests are blocked');
     const stripeCallback=stripeWebhook===true&&u.pathname==='/commercial/provider/stripe-webhook';
     const institutionCallback=institutionWebhook===true&&u.pathname==='/commercial/provider/institution-webhook';
     const paymentCallback=stripeCallback||institutionCallback;
-    if(req.method==='POST'&&u.pathname!=='/commercial/api'&&!paymentCallback)return reject(res,404,'Route unavailable');
+    if(req.method==='POST'&&!['/commercial/api','/commercial/enroll'].includes(u.pathname)&&!paymentCallback)return reject(res,404,'Route unavailable');
     if(Number(req.headers['content-length']||0)>limit)return reject(res,413,'Request exceeded size boundary');
     // Do not trust a client-supplied X-Forwarded-For header.
     if(!accept(digest(req.socket.remoteAddress||'unknown')))return reject(res,429,'Rate exceeded');

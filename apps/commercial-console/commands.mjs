@@ -37,7 +37,7 @@ export const panes={
     query('production.get','读取指定项目','使用完整项目 ID 查询当前版本、构建和评审历史。',[PROJ]),
     mut('production.intake','提交生产批次','提交完整候选及指定编码者。批次不会自动递补。',[ID('batchId','批次 ID'),ID('coderId','编码者 ID'),JSONFIELD('candidates','10 个提案（JSON 数组）',[],'array')]),
     mut('production.register_blueprint','将蓝图产物绑定到当前版本','先建立绑定，再进入灰盒评审；绑定会推进项目修订，不会代替灰盒、终评或试玩证据。',[...COMMON,ARTIFACT],manage,gate('blueprint')),
-    mut('production.graybox','提交灰盒证据','条件相同的两种局势需要真实对照；不要写入占位证据。',[...COMMON,JSONFIELD('proof','灰盒证据（JSON）',scenarios)],reviewers),
+    mut('production.graybox','提交灰盒证据','条件相同的两种局势需要真实对照；不要写入占位证据。',[...COMMON,{...ID('automatedEvidenceId','已验证自动灰盒证据编号'),required:false},{...JSONFIELD('proof','人工灰盒证据（JSON，二选一）',scenarios),required:false}],reviewers),
     mut('production.lock_ledger','锁定制作账本','冻结目标、版本和固定种子。提交前核对全部证据。',[...COMMON,JSONFIELD('ledger','制作账本（JSON）',ledgerExample)],reviewers),
     mut('production.register_build','登记实际构建','只关联已有且已验收的执行任务或合规产物，二选一；不像执行器那样生成文件。',[...COMMON,{...ID('jobId','已完成的执行任务 ID'),required:false},{...ARTIFACT,required:false}],[...manage,'worker']),
     mut('production.quality','登记独立终评','此操作记录独立评审的证据与裁决依据，不自动生成真人试玩。',[...COMMON,BUILD,ID('rulesetId','规则版本'),{...ID('autoQaRunId','独立单关采证编号'),required:false},{...ID('campaignRunId','战役采证编号'),required:false},JSONFIELD('assessment','独立评审报告（JSON）',assessment)],reviewers),
@@ -139,7 +139,7 @@ export const labels={
   providerReceipts:'机构回执',billing:'积分账本',billingCredit:'管理入账',provider:'外部机构',payments:'外部支付',
   production:'生产评审',externalTenants:'外部租户',externalSandbox:'外租户隔离池',unity:'Unity 构建',media:'媒体制作',
   liveModel:'真实模型调用',livePayment:'真实收付款',productionDeployment:'生产部署',
-  blueprint:'声明式蓝图编译',productionContent:'制作方案',autoqa:'独立实包采证',assembly:'真实素材组装',buyerPreview:'外部买家试玩',oidc:'OIDC 受信身份',art:'素材权利复核',stream:'私有试玩画面',release:'发布放行'
+  blueprint:'声明式蓝图编译',productionContent:'制作方案',autoqa:'独立实包采证',assembly:'真实素材组装',buyerPreview:'外部买家试玩',storefront:'公开商城',tenantEnrollment:'受控租户开通',oidc:'OIDC 受信身份',art:'素材权利复核',stream:'私有试玩画面',release:'发布放行'
 };
 export const enableFor=(command,role,capabilities={})=>{
   if (command.roles&&!command.roles.includes(role)) return false;
