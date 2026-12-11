@@ -18,13 +18,14 @@ function h(){
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys=ON");
   install(db);
-  let latest, verified, blueprintResolver, autoQaReport, requireAutoQaEvidence=false;
+  let latest, verified, blueprintResolver, autoQaReport, repairResolver, requireAutoQaEvidence=false;
   function command(role,userId,action,body={},tenantId="tenant-one",bind=true) {
     const ctx={db,actor:{tenantId,userId,role},now:time,
       fail(code,message,status){throw new ProductionError(code,message,status)},
       resolveRunnerResult(id){ return id === "job-1" ? verified : null; },
       requireAutoQaEvidence,resolveAutoQaReport(id){return autoQaReport?.runId===id?autoQaReport:null;},
-      ...(blueprintResolver ? {resolveBlueprintArtifact:blueprintResolver} : {})};
+      ...(blueprintResolver ? {resolveBlueprintArtifact:blueprintResolver} : {}),
+      ...(repairResolver ? {resolveTrustedRepair:repairResolver} : {})};
     const inputs = latest && bind ?
       {projectId:latest.id,revision:latest.revision,versionId:latest.versionId,...body} : body;
     db.exec("BEGIN IMMEDIATE");
@@ -39,6 +40,7 @@ function h(){
     db,command,setVerified(v){verified=v;},latest(){return latest;},
     setBlueprintResolver(fn){blueprintResolver=fn;},
     setAutoQa(value){requireAutoQaEvidence=true;autoQaReport=value;},
+    setRepairResolver(fn){repairResolver=fn;},
     start(candidates=demoCandidates()) {
       return command("owner","first-owner","production.intake",{batchId:"batch-1",coderId:"coder",candidates});
     },
@@ -402,4 +404,29 @@ test("technical capture requires independent review and cannot roll its verified
   assert.equal(reviewed.version.quality.assessment.metrics.firstRewardSeconds,0.09);
   assert.ok(reviewed.version.quality.assessment.failures.includes("browser_replay_mismatch"));
   assert.equal(reviewed.version.quality.autoQa.runId,qa.runId);
+
+  const proposal={repairProposalId:"repair-bound-to-browser-run",changeNote:"Only a server-approved, reproducible change"};
+  const apply=()=>f.command("owner","first-owner","production.start_rework",proposal);
+  const repairedSource=sha("new repair specification");
+  assert.throws(apply,failing("PRODUCTION_REPAIR_UNVERIFIED"));
+  f.setRepairResolver(ref=>({...ref,ownerEpoch:ref.ownerEpoch+1,proposedSourceDigest:repairedSource}));
+  assert.throws(apply,failing("PRODUCTION_REPAIR_UNVERIFIED"));
+  f.setRepairResolver(ref=>({...ref,proposedSourceDigest:repairedSource}));
+  const repair=apply();
+  assert.equal(repair.project.state,"GRAYBOX_PENDING");
+  assert.equal(repair.project.repairProposalId,proposal.repairProposalId);
+  assert.notEqual(repair.project.versionId,reviewed.project.versionId);
+  assert.equal(repair.project.buildSha256,null);
+  f.setBlueprintResolver(()=>safeBlueprint(f));
+  assert.throws(()=>noteBlueprint(f),failing("PRODUCTION_REPAIR_SOURCE_MISMATCH"));
+  const fresh=safeBlueprint(f,{sourceDigest:repairedSource,buildSha256:sha("real new repair build")});
+  f.setBlueprintResolver(()=>fresh);
+  noteBlueprint(f);f.gray({...proofFixture(),artifactSha256:fresh.buildSha256});
+  const seeds=ledger.seeds.map((s,i)=>({...s,initialSha256:sha("fresh opening "+i)}));
+  assert.throws(()=>lockBlueprintLedger(f,{sourceDigest:repairedSource,seeds:[...seeds.slice(0,2),{...seeds[2],seed:50}]}),
+    failing("PRODUCTION_REPAIR_SEEDS_CHANGED"));
+  assert.throws(()=>lockBlueprintLedger(f,{sourceDigest:repairedSource,seeds:[seeds[0],{...seeds[1],scenario:"A"},seeds[2]]}),
+    failing("PRODUCTION_REPAIR_SEEDS_CHANGED"));
+  const locked=lockBlueprintLedger(f,{sourceDigest:repairedSource,seeds});
+  assert.deepEqual(locked.version.ledger.seeds,seeds);
 });

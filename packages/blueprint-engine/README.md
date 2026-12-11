@@ -15,6 +15,8 @@
 
 四类的胜败都由实际操作、局势和状态算出，不凭文案、按钮名称或展示分数假定结果。打开构建时可以带 `?seed=...`，或在试玩界面直接更换种子，仍使用同一构建和规则。合成样例只是引擎/功能测试，**不构成市场调研、盲测、真实玩家使用或商业质量放行证据**。
 
+四类均有随包离线合成的短音效：操作、奖励、失败和通关使用不同的节奏和音高；没有环境循环或外部音频请求。页面不会在开始或音效按钮收到真实用户手势之前创建音频通道或播放声音。开始前可静音，并可随时立即关停当前音效；每种反馈也保留画面和文字。
+
 ## 编译、验签与实例
 
 ```js
@@ -34,9 +36,10 @@ const attempt = simulateBlueprint(blueprint, {inputs: ['direct', 'detour']});
 ## 测试
 
 ```sh
-node --test packages/blueprint-engine/index.test.mjs
+node --test packages/blueprint-engine/*.test.mjs
 # 需要已有 Playwright 与可用 Chromium：
 FACTORY_BROWSER_EXECUTABLE=/path/to/chromium node packages/blueprint-engine/browser-smoke.mjs
+FACTORY_BROWSER_EXECUTABLE=/path/to/chromium node packages/blueprint-engine/browser-audio-smoke.mjs
 ```
 
-浏览器用例编译并验签四个不同的游戏，启动本地 HTTP 后在 Chromium 用触摸完成四局，再与同一初始状态和操作序列的纯规则回放比对得分、回合与胜败。没有网络遥测、广告 API、外部素材或自动发布功能。
+浏览器用例编译并验签四个不同的游戏，启动本地 HTTP 后在 Chromium 用触摸完成四局，再与同一初始状态和操作序列的纯规则回放比对得分、回合与胜败。音频用例还在真实 WebAudio 输出路径、扬声器之前测量数字波形与静音，不把调用音频接口当成实际信号，也不声称已测得实体扬声器音量或主观音质。没有网络遥测、广告 API、外部素材或自动发布功能。

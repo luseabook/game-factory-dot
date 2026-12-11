@@ -6,6 +6,7 @@ import { BLUEPRINT_RULESET_ID, BlueprintError, families, validateBlueprint } fro
 export { BLUEPRINT_RULESET_ID, BlueprintError, blueprintActions, blueprintExamples, families, legalBlueprintActions, simulateBlueprint, validateBlueprint }
   from './rules.mjs';
 export {deriveBlueprintProbe} from './proof.mjs';
+export {blueprintCueForOutcome,blueprintCueTones} from './sound.mjs';
 
 export const ARTIFACT_FORMAT_VERSION='blueprint-build-v1';
 const MIME=Object.freeze({'game.js':'text/javascript','index.html':'text/html','style.css':'text/css'});
@@ -30,11 +31,12 @@ function loadTrustedSources() {
   if (sourceCache) return sourceCache;
   const open=name=>readFileSync(new URL(name,import.meta.url),'utf8');
   const core=open('./rules.mjs').replace(/^export (class|const|function) /gm,'$1 ');
+  const sound=open('./sound.mjs').replace(/^export function /gm,'function ');
   const player=open('./player.js');
-  if (/^\s*(?:import|export)\s/m.test(core+'\n'+player)) {
+  if (/^\s*(?:import|export)\s/m.test(core+'\n'+sound+'\n'+player)) {
     throw new BlueprintError('ARTIFACT_COMPILER_ERROR','Expected bundled, dependency-free runtime.');
   }
-  sourceCache={core,player,html:open('./index.html'),css:open('./style.css')};
+  sourceCache={core,sound,player,html:open('./index.html'),css:open('./style.css')};
   return sourceCache;
 }
 
@@ -67,10 +69,10 @@ function fileManifest(files) {
 export function compileBlueprint(raw,{signingKey}={}) {
   const blueprint=validateBlueprint(raw);
   const key=privateKey(signingKey), publicKey=createPublicKey(key);
-  const {core,player,html,css}=loadTrustedSources();
+  const {core,sound,player,html,css}=loadTrustedSources();
   const modelJson=canonicalJson(blueprint);
   const js=`/* Generated blueprint bundle · ${BLUEPRINT_RULESET_ID} */\n(function () {\n'use strict';\n`
-    +core+'\nconst gameBlueprint=validateBlueprint('+modelJson+');\n'+player+'\n})();\n';
+    +core+'\n'+sound+'\nconst gameBlueprint=validateBlueprint('+modelJson+');\n'+player+'\n})();\n';
   const files={'index.html':Buffer.from(html),'game.js':Buffer.from(js),'style.css':Buffer.from(css)};
   const manifestFiles=fileManifest(files);
   const manifest={

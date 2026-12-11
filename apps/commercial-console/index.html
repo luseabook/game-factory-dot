@@ -33,11 +33,13 @@
         <span class="nav-caption">工作区</span>
         <a href="#production" data-pane="production" aria-current="page"><svg aria-hidden="true"><use href="#i-production"/></svg>生产</a>
         <a href="#blueprint" data-pane="blueprint"><svg aria-hidden="true"><use href="#i-blueprint"/></svg>蓝图与产物</a>
+        <a href="#qa" data-pane="qa"><svg aria-hidden="true"><use href="#i-shield"/></svg>实包采证</a>
         <a href="#art" data-pane="art"><svg aria-hidden="true"><use href="#i-art"/></svg>素材权利</a>
         <a href="#runner" data-pane="runner"><svg aria-hidden="true"><use href="#i-runner"/></svg>执行节点</a>
         <a href="#delivery" data-pane="delivery"><svg aria-hidden="true"><use href="#i-delivery"/></svg>交割与材料</a>
         <a href="#stream" data-pane="stream"><svg aria-hidden="true"><use href="#i-stream"/></svg>私有试玩</a>
         <a href="#release" data-pane="release"><svg aria-hidden="true"><use href="#i-release"/></svg>发布放行</a>
+        <a href="#buyer" data-pane="buyer"><svg aria-hidden="true"><use href="#i-stream"/></svg>买家试玩</a>
         <a href="#market" data-pane="market"><svg aria-hidden="true"><use href="#i-market"/></svg>资产交易</a>
         <a href="#billing" data-pane="billing"><svg aria-hidden="true"><use href="#i-billing"/></svg>积分账本</a>
       </nav>
@@ -55,7 +57,7 @@
 
         <section id="login" class="panel login" aria-labelledby="login-title">
           <div class="heading"><div><p class="eyebrow">VERIFIED ACCESS</p><h2 id="login-title">进入租户工作区</h2><p>使用该租户签发的访问令牌。只保存在当前浏览器会话，不放入链接或显示在回执中。</p></div><span class="square"><svg aria-hidden="true"><use href="#i-shield"/></svg></span></div>
-          <form id="login-form" autocomplete="off"><label for="token">租户访问令牌</label><div class="row wrap"><input id="token" type="password" required minlength="32" maxlength="128" autocomplete="off" spellcheck="false" aria-describedby="token-help"><button id="login-button" type="submit" class="button primary">验证并进入<svg aria-hidden="true"><use href="#i-arrow"/></svg></button></div><p id="token-help" class="quiet">没有令牌时请联系该环境的管理员；此页面不签发令牌。</p></form>
+          <form id="login-form" autocomplete="off"><label for="token">租户访问令牌</label><div class="row wrap"><input id="token" type="password" required minlength="32" maxlength="18000" autocomplete="off" spellcheck="false" aria-describedby="token-help"><button id="login-button" type="submit" class="button primary">验证并进入<svg aria-hidden="true"><use href="#i-arrow"/></svg></button></div><p id="token-help" class="quiet">没有令牌时请联系该环境的管理员；此页面不签发令牌。</p></form>
         </section>
         <div id="authenticated" hidden>
           <section class="panel account-panel" aria-labelledby="account-title"><div class="heading"><div><p class="eyebrow">IDENTITY &amp; CAPABILITIES</p><h2 id="account-title">租户与能力</h2><p id="account-summary"></p></div></div><div id="gates" class="gates"></div></section>
@@ -67,6 +69,12 @@
               <div class="stream-grid"><div class="stream-screen"><img id="stream-image" alt="服务器生成的私有试玩画面" hidden><p id="stream-empty">尚无可核验画面。</p></div>
                 <div class="stream-actions"><dl class="record"><div><dt>试玩场景</dt><dd id="stream-scenario">—</dd></div><div><dt>构建</dt><dd id="stream-build">—</dd></div><div><dt>反馈</dt><dd id="stream-result" aria-live="polite">—</dd></div></dl>
                 <div class="row wrap"><button id="stream-direct" type="button" class="button primary" disabled>直行</button><button id="stream-bank" type="button" class="button" disabled>绕行</button><button id="stream-reset" type="button" class="button ghost" disabled>重置</button></div></div></div>
+            </section>
+            <section id="buyer-screen" class="stream-player" aria-labelledby="buyer-title" hidden>
+              <div class="heading"><div><h3 id="buyer-title">买家私有试玩</h3><p id="buyer-state" role="status" aria-live="polite"></p></div>
+                <div class="row wrap"><button id="buyer-resume" type="button" class="button">加入或继续</button><button id="buyer-pause" type="button" class="button">暂停</button><button id="buyer-end" type="button" class="button">结束</button></div></div>
+              <div class="stream-grid"><div class="stream-screen"><img id="buyer-image" alt="经验证的买家试玩画面" hidden><p id="buyer-empty">等待可核验画面。</p></div>
+                <div><p id="buyer-clock"></p><div id="buyer-controls" class="row wrap"></div></div></div>
             </section>
             <div id="pane-grid" class="pane-grid">
               <div><h3>服务端记录</h3><div id="records"></div></div>

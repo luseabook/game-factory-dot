@@ -3,11 +3,13 @@ import {inflateSync} from "node:zlib";
 import {
   CAPTURE_SCOPE,canonical,digest,hash,int,isHash,isId,isObject,sameBinding,validatePlan,
 } from "./plan.mjs";
+import {AUDIO_CASES,AUDIO_MEDIA_TYPE,audioPath,inspectAudio} from "./audio.mjs";
 
 const format="factory-autoqa-capture-v1";
 const maxFile=512*1024;
 const maxTotal=5*1024*1024;
-const supportErrors = new Set(["BROWSER_UNAVAILABLE","CAPTURE_TIMEOUT","COLLECTOR_FAILED","SCREENSHOT_FAILED"]);
+const supportErrors = new Set(["BROWSER_UNAVAILABLE","CAPTURE_TIMEOUT","COLLECTOR_FAILED","SCREENSHOT_FAILED","AUDIO_CAPTURE_UNAVAILABLE"]);
+const audioPaths=new Set(AUDIO_CASES.map(audioPath));
 const pngMagic=Buffer.from([137,80,78,71,13,10,26,10]);
 export class ReceiptError extends Error {
   constructor(message){super(message);this.name="ReceiptError";this.code="AUTOQA_RECEIPT_UNVERIFIED";}
@@ -62,16 +64,18 @@ function validPng(bytes,viewport) {
   }catch{return false;}
 }
 
-export function createReceipt({plan,observedAt,browser,runs=[],frames={},failure=null,signingKey}) {
+export function createReceipt({plan,observedAt,browser,runs=[],frames={},audio=null,audioFiles={},failure=null,signingKey}) {
   const checked=validatePlan(plan);
   const key=signingKey?.type==="private"?signingKey:createPrivateKey(signingKey);
   need(key.asymmetricKeyType==="ed25519","Independent Ed25519 capture key required");
   const pub=createPublicKey(key);
-  const files=Object.fromEntries(Object.entries(frames).map(([name,buf])=>[name,Buffer.from(buf).toString("base64")]));
-  const facts=Object.entries(frames).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([path,buf])=>
-    ({path,mediaType:"image/png",bytes:buf.byteLength,sha256:hash(buf)}));
+  const entries=[...Object.entries(frames),...Object.entries(audioFiles)];
+  const files=Object.fromEntries(entries.map(([name,buf])=>[name,Buffer.from(buf).toString("base64")]));
+  const facts=entries.sort(([a],[b])=>a<b?-1:a>b?1:0).map(([path,buf])=>
+    ({path,mediaType:audioPaths.has(path)?AUDIO_MEDIA_TYPE:"image/png",bytes:buf.byteLength,sha256:hash(buf)}));
   const manifest={format,scope:CAPTURE_SCOPE,kind:failure?"COLLECTOR_FAILURE":"CHROMIUM_CAPTURE",
-    runId:checked.runId,planSha256:digest(checked),binding:checked.binding,observedAt,browser,runs,files:facts,failure};
+    runId:checked.runId,planSha256:digest(checked),binding:checked.binding,observedAt,browser,runs,files:facts,failure,
+    ...(audio!==null?{audio}:{})};
   return {manifest,signature:{algorithm:"Ed25519",keyId:keyId(pub),
     value:sign(null,Buffer.from(canonical(manifest)),key).toString("base64url")},files};
 }
@@ -125,7 +129,9 @@ export function verifyReceipt(receipt,{plan,verificationKey,now=Date.now()}) {
   const checked=validatePlan(plan);
   need(exact(receipt,["manifest","signature","files"]),"Malformed browser capture envelope");
   const {manifest:m,signature:s,files}=receipt;
-  need(exact(m,["format","scope","kind","runId","planSha256","binding","observedAt","browser","runs","files","failure"])&&
+  const audioPresent=isObject(m)&&Object.hasOwn(m,"audio");
+  need(exact(m,["format","scope","kind","runId","planSha256","binding","observedAt","browser","runs","files","failure",
+    ...(audioPresent?["audio"]:[])])&&
     m.format===format&&m.scope===CAPTURE_SCOPE&&["CHROMIUM_CAPTURE","COLLECTOR_FAILURE"].includes(m.kind)&&
     m.runId===checked.runId&&m.planSha256===digest(checked)&&sameBinding(m.binding,checked.binding),
     "Browser manifest is not bound to this plan and build");
@@ -140,10 +146,10 @@ export function verifyReceipt(receipt,{plan,verificationKey,now=Date.now()}) {
   need(key.asymmetricKeyType==="ed25519"&&keyId(key)===s.keyId&&sig.length===64&&
     sig.toString("base64url")===s.value&&verify(null,Buffer.from(canonical(m)),key,sig),
     "Invalid capture signature");
-  need(isObject(files)&&Array.isArray(m.files)&&m.files.length<=18&&Object.keys(files).length===m.files.length,
+  need(isObject(files)&&Array.isArray(m.files)&&m.files.length<=23&&Object.keys(files).length===m.files.length,
     "Frame count does not match receipt");
   if(m.kind==="COLLECTOR_FAILURE"){
-    need(m.browser===null&&Array.isArray(m.runs)&&m.runs.length===0&&m.files.length===0&&
+    need(m.browser===null&&!audioPresent&&Array.isArray(m.runs)&&m.runs.length===0&&m.files.length===0&&
       exact(m.failure,["code"])&&supportErrors.has(m.failure.code),"Collector failure cannot certify captured gameplay");
     return {manifest:m,receiptSha256:digest({manifest:m,signature:s}),evidenceSha256:digest(m),frameHashes:[]};
   }
@@ -152,20 +158,32 @@ export function verifyReceipt(receipt,{plan,verificationKey,now=Date.now()}) {
     m.browser.touch===true&&m.browser.headless===true&&exact(m.browser.viewport,["width","height"])&&
     m.browser.viewport.width===checked.viewport.width&&m.browser.viewport.height===checked.viewport.height,
     "Expected measured Chromium mobile emulation, not device evidence");
-  const paths=new Set();
+  need(!checked.audioRequired||audioPresent,"Required audio comparison is missing");
+  const paths=new Set(), pcmFiles=new Map(), frameHashes=[],audioHashes=[];
   let total=0;
   for(const item of m.files){
+    const isAudio=typeof item?.path==="string"&&audioPaths.has(item.path);
     need(exact(item,["path","mediaType","bytes","sha256"])&&
-      typeof item.path==="string"&&/^seed-[1-3]-(?:idle|random|skill)-(?:start|end)\.png$/.test(item.path)&&
-      !paths.has(item.path)&&Object.hasOwn(files,item.path)&&item.mediaType==="image/png"&&
+      typeof item.path==="string"&&(isAudio?audioPresent:/^seed-[1-3]-(?:idle|random|skill)-(?:start|end)\.png$/.test(item.path))&&
+      !paths.has(item.path)&&!pcmFiles.has(item.path)&&Object.hasOwn(files,item.path)&&
+      item.mediaType===(isAudio?AUDIO_MEDIA_TYPE:"image/png")&&
       int(item.bytes,1,maxFile)&&isHash(item.sha256),"Malformed frame manifest");
-    paths.add(item.path);total+=item.bytes;
+    total+=item.bytes;
     need(total<=maxTotal,"Capture attachment budget exceeded");
     const bytes=bytesFrom64(files[item.path]);
-    need(bytes.length===item.bytes&&hash(bytes)===item.sha256&&validPng(bytes,checked.viewport),
-      "Captured frame bytes do not match SHA-256 or PNG structure");
+    need(bytes.length===item.bytes&&hash(bytes)===item.sha256&&
+      (isAudio?bytes.length%2===0:validPng(bytes,checked.viewport)),
+      "Captured bytes do not match SHA-256, PCM or PNG structure");
+    const facts={path:item.path,sha256:item.sha256,bytes:item.bytes};
+    if(isAudio){pcmFiles.set(item.path,bytes);audioHashes.push(facts);}
+    else{paths.add(item.path);frameHashes.push(facts);}
   }
   validateRuns(checked,m,paths);
+  let audio;
+  try{
+    audio=inspectAudio(checked,audioPresent?m.audio:null,pcmFiles);
+    need(!checked.audioRequired||audio.status!=="NOT_COLLECTED","Required audio measurements absent");
+  }catch(e){throw new ReceiptError("Audio does not match the locked capture: "+e.message);}
   return {manifest:m,receiptSha256:digest({manifest:m,signature:s}),evidenceSha256:digest(m),
-    frameHashes:m.files.map(({path,sha256,bytes})=>({path,sha256,bytes}))};
+    frameHashes,audio,audioHashes};
 }

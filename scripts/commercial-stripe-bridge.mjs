@@ -15,6 +15,7 @@ try{
     return fetch(target,{...options,redirect:'error',signal:AbortSignal.timeout(12000)});
   }});
   if(!stripe)throw Error('Stripe configuration unavailable');
+  if(stripe.mode!=='TEST')throw Error('Stripe market bridge is test-only; card settlement does not prove custody.');
   const x=frozenStripeInstruction(db,config,id,stripe.providerId);
   if(!x)throw Error('No supported, verified instruction');
   const i=x.expected;

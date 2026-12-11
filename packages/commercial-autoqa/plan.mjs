@@ -29,19 +29,20 @@ export function cloneBinding(binding) {
      !int(binding.ownerEpoch,1,Number.MAX_SAFE_INTEGER)||!isHash(binding.buildSha256))throw new TypeError("Invalid build binding");
   return Object.fromEntries(bindingFields.map(k=>[k,binding[k]]));
 }
-export function makePlan({binding,blueprint,seeds,runId,createdAt,attempt=1,parentRunId=null}) {
+export function makePlan({binding,blueprint,seeds,runId,createdAt,attempt=1,parentRunId=null,audioRequired=false}) {
   const scope=cloneBinding(binding);
   if(!Array.isArray(seeds)||seeds.length!==3||new Set(seeds).size!==3||!seeds.every(uint)||
       !isId(runId)||!int(createdAt,0,Number.MAX_SAFE_INTEGER)||!int(attempt,1,3)||
-      (attempt===1?parentRunId!==null:!isId(parentRunId)))throw new TypeError("Invalid plan parameters");
+      (attempt===1?parentRunId!==null:!isId(parentRunId))||typeof audioRequired!=="boolean")throw new TypeError("Invalid plan parameters");
   const game=validateBlueprint(blueprint);
   return {format:PLAN_VERSION,scope:CAPTURE_SCOPE,runId,createdAt,attempt,parentRunId,binding:scope,
     sourceDigest:digest(game),blueprint:game,seeds:[...seeds],viewport:{width:390,height:844},idleWindowMs:350,
+    ...(audioRequired?{audioRequired:true}:{}),
     cases:seeds.flatMap((seed,i)=>policies.map(policy=>({id:`seed-${i+1}-${policy.toLowerCase()}`,seed,policy})))};
 }
 export function validatePlan(plan) {
   const reference=makePlan({binding:plan?.binding,blueprint:plan?.blueprint,seeds:plan?.seeds,
-    runId:plan?.runId,createdAt:plan?.createdAt,attempt:plan?.attempt,parentRunId:plan?.parentRunId});
+    runId:plan?.runId,createdAt:plan?.createdAt,attempt:plan?.attempt,parentRunId:plan?.parentRunId,audioRequired:plan?.audioRequired});
   if(!same(reference,plan))throw new TypeError("Plan drift");
   return reference;
 }

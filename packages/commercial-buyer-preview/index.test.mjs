@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { createHash } from 'node:crypto';
+import { createHash,generateKeyPairSync } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 import { simulate } from '../graybox/engine.mjs';
-import { renderFrame } from '../commercial-stream/frame.mjs';
+import { blueprintExamples,compileBlueprint,verifyArtifact } from '../blueprint-engine/index.mjs';
+import { WIDTH,HEIGHT,renderFrame } from '../commercial-stream/frame.mjs';
 import { install, handle, prepareBuyerFrame,prepareBuyerCleanup,policy } from './index.mjs';
 
 const epoch=Date.UTC(2026,9,11,15,59,50);
@@ -15,6 +17,28 @@ const distant={...buyer,tenantId:'other-studio'};
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const err=code=>e=>e.code===code;
 const fixtureProof='approved-preview-reference';
+const keys=generateKeyPairSync('ed25519');
+
+function crc(bytes){let acc=0xffffffff;for(const b of bytes){acc^=b;for(let i=0;i<8;i++)acc=(acc&1)?0xedb88320^(acc>>>1):acc>>>1;}return (acc^0xffffffff)>>>0;}
+function pngChunk(kind,data){const b=Buffer.concat([Buffer.from(kind),data]),out=Buffer.alloc(b.length+8);out.writeUInt32BE(data.length);
+  b.copy(out,4);out.writeUInt32BE(crc(b),b.length+4);return out;}
+const sampleRasters=new Map();
+// A synthetic solid-color PNG is a transport fixture only; it is not a gameplay shot.
+function rasterFixture(tint){
+  if(sampleRasters.has(tint))return sampleRasters.get(tint);
+  const header=Buffer.alloc(13),stride=WIDTH*3+1;header.writeUInt32BE(WIDTH);header.writeUInt32BE(HEIGHT,4);header[8]=8;header[9]=2;
+  const pixel=Buffer.alloc(stride*HEIGHT,tint);for(let y=0;y<HEIGHT;y++)pixel[y*stride]=0;
+  const b=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),pngChunk('IHDR',header),pngChunk('IDAT',deflateSync(pixel)),pngChunk('IEND',Buffer.alloc(0))]);
+  sampleRasters.set(tint,b);return b;
+}
+function useBlueprint(f,family){
+  const blueprint=blueprintExamples[family],a=compileBlueprint(blueprint,{signingKey:keys.privateKey});
+  f.rights.kernel='blueprint-h5-v1';
+  f.rights.buildSha256=a.manifest.buildSha256;
+  f.rights.preview={verified:verifyArtifact(a,{verificationKey:keys.publicKey}),artifactId:'asset-'+family,
+    artifactSha256:hash(Buffer.concat(Object.values(a.files))),blueprintSha256:a.manifest.blueprintSha256,rulesetId:a.manifest.rulesetId,blueprint};
+  return a;
+}
 
 function fixture(t){
   const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');install(db);install(db);
@@ -29,11 +53,16 @@ function fixture(t){
     },
     resolveBuyerPool:()=>f.admit?{poolId:f.pool,attestationSha256:'d'.repeat(64),expiresAt:epoch+600_000,healthy:true,dedicated:true,isolated:true,capacity:1}:null,
     confirmBuyerCleanup:()=>f.clean,
+    resolveBuyerPreviewClip:scope=>f.resolveClip?.(scope),
     // The test receives independently projected raster bytes as an already-verified broker response.
     resolveIsolatedBuyerFrame:request=>{
       if(f.mode==='PENDING')return null;
       if(f.mode==='TECHNICAL_FAILURE')return {status:f.mode,requestSha256:request.requestSha256};
       if(f.mode==='UNSAFE')return {status:'VERIFIED',requestSha256:request.requestSha256,bytes:Buffer.from('invalid raster fixture'),sha256:hash('invalid raster fixture')};
+      if(request.kernel==='blueprint-h5-v1'){
+        const bytes=rasterFixture(15+request.inputSequence%100);
+        return {status:'VERIFIED',requestSha256:f.pinned??request.requestSha256,bytes,sha256:hash(bytes)};
+      }
       const outcome=request.action?simulate({scenario:request.scenario,seed:request.seed,action:request.action}):null;
       const bytes=renderFrame({...request,outcome,elapsed:request.elapsedMs});
       return {status:'VERIFIED',requestSha256:f.pinned??request.requestSha256,sha256:hash(bytes),bytes};
@@ -168,4 +197,88 @@ test('an invalid isolated raster never leaves the control plane and is not charg
   const f=fixture(t),s={sessionId:f.open('invalid-frame').id};f.call('buyerpreview.attach',s);f.mode='UNSAFE';
   const stopped=f.call('buyerpreview.frame',s);
   assert.equal(stopped.frame,null);assert.equal(stopped.session.phase,'FAILED');assert.equal(stopped.session.quota,'REFUNDED');
+});
+
+test('approved signed families get only their legal actions and bind the broker to exact artifact bytes',t=>{
+  const fixtures={
+    'dodge-collect':['LEFT','STAY','RIGHT'],
+    'route-choice':['DIRECT','DETOUR'],
+    'crate-push':['LEFT','RIGHT','UP','DOWN'],
+    'sequence-memory':['BEGIN'],
+  };
+  for(const [family,keys] of Object.entries(fixtures)){
+    const f=fixture(t),a=useBlueprint(f,family),s={sessionId:f.open(family).id};
+    assert.equal(f.call('buyerpreview.attach',s).session.phase,'WAITING_FRAME');
+    assert.deepEqual(f.call('buyerpreview.status',s).session.inputActions,[]);
+    assert.throws(()=>f.call('buyerpreview.input',{...s,seq:1,action:keys[0]}),err('BUYER_PREVIEW_NOT_CONNECTED'));
+    const request=f.request(s.sessionId);
+    assert.equal(request.kernel,'blueprint-h5-v1');
+    assert.equal(request.buildSha256,a.manifest.buildSha256);
+    assert.equal(request.blueprintSha256,a.manifest.blueprintSha256);
+    assert.equal(request.artifactSha256,f.rights.preview.artifactSha256);
+    assert.equal(request.artifactId,f.rights.preview.artifactId);
+    assert.ok(!Object.hasOwn(request,'blueprint')&&!Object.hasOwn(request,'files')&&!Object.hasOwn(request,'artifact')&&!Object.hasOwn(request,'userId'));
+    const ready=f.call('buyerpreview.frame',s);
+    assert.deepEqual(ready.session.inputActions,['RESET',...keys]);
+    assert.ok(!Object.hasOwn(ready.session,'artifactId')&&!Object.hasOwn(ready.session,'previewBindingSha256'));
+    assert.throws(()=>f.call('buyerpreview.input',{...s,seq:1,action:'BANK'}),err('BAD_INPUT'));
+    f.call('buyerpreview.input',{...s,seq:1,action:keys[0]});
+    f.now+=150;
+    assert.throws(()=>f.call('buyerpreview.input',{...s,seq:2,action:'RESET'}),err('BUYER_PREVIEW_NOT_CONNECTED'));
+    assert.deepEqual(f.request(s.sessionId).inputs,[keys[0].toLowerCase()]);
+    assert.equal(f.request(s.sessionId).inputSequence,1);
+    assert.notEqual(f.request(s.sessionId).requestSha256,request.requestSha256);
+    f.pinned=request.requestSha256;
+    assert.deepEqual(f.call('buyerpreview.frame',s).session.inputActions,[],'wrong-sequence raster cannot re-enable input');
+    f.pinned=null;f.now+=200;
+    const after=f.call('buyerpreview.frame',s).session;
+    if(family==='sequence-memory')assert.deepEqual(after.inputActions,['RESET','AMBER','JADE','AZURE','VIOLET']);
+    else assert.deepEqual(after.inputActions,['RESET',...keys]);
+    assert.throws(()=>f.call('buyerpreview.status',s,otherActor),err('NOT_FOUND'));
+    assert.throws(()=>f.call('buyerpreview.status',s,distant),err('NOT_FOUND'));
+  }
+});
+
+test('non-built-in approval is rechecked on every access and changed provenance cannot reuse a running session',t=>{
+  const f=fixture(t);useBlueprint(f,'route-choice');
+  f.rights.preview.verified=false;
+  assert.throws(()=>f.open('unsigned'),err('BUYER_PREVIEW_UNAVAILABLE'));
+  f.rights.preview.verified=true;
+  const actual=f.rights.preview.blueprintSha256;
+  f.rights.preview.blueprintSha256='e'.repeat(64);
+  assert.throws(()=>f.open('bad-blueprint'),err('BUYER_PREVIEW_UNAVAILABLE'));
+  f.rights.preview.blueprintSha256=actual;
+  const s={sessionId:f.open('gated-provenance').id};
+  f.admit=false;
+  assert.equal(f.call('buyerpreview.attach',s).availability,'WAITING_ATTESTED_POOL');
+  f.admit=true;
+  f.call('buyerpreview.attach',s);
+  assert.ok(f.call('buyerpreview.frame',s).frame);
+  f.rights.preview.artifactSha256='f'.repeat(64);
+  assert.equal(f.request(s.sessionId),null);
+  const revoked=f.call('buyerpreview.frame',s);
+  assert.equal(revoked.session.phase,'REVOKED');
+  assert.equal(revoked.frame,null);
+});
+
+test('generalized public clip requires exact attestation, strips metadata and rejects binding changes',t=>{
+  const f=fixture(t);useBlueprint(f,'crate-push');
+  const req={listingId,licenseRef:'licensed-clip-proof'};
+  assert.throws(()=>f.call('buyerpreview.publish_clip',req,seller),err('BUYER_CLIP_ATTESTATION_REQUIRED'));
+  assert.throws(()=>f.call('buyerpreview.clip',{listingId},null),err('NOT_FOUND'));
+  const frames=Array.from({length:48},(_,i)=>{const bytes=rasterFixture(i+25);return {bytes,sha256:hash(bytes)};});
+  f.resolveClip=scope=>({...scope,verified:true,durationMs:12000,width:WIDTH,height:HEIGHT,frames,artifactSha256:'a'.repeat(64)});
+  assert.throws(()=>f.call('buyerpreview.publish_clip',req,seller),err('BUYER_CLIP_ATTESTATION_REQUIRED'));
+  f.resolveClip=scope=>({...scope,verified:true,durationMs:12000,width:WIDTH,height:HEIGHT,
+    frames:frames.map((x,i)=>i===2?{...x,sha256:'f'.repeat(64)}:x)});
+  assert.throws(()=>f.call('buyerpreview.publish_clip',req,seller),err('BUYER_CLIP_ATTESTATION_REQUIRED'));
+  f.resolveClip=scope=>({...scope,verified:true,durationMs:12000,width:WIDTH,height:HEIGHT,frames});
+  const saved=f.call('buyerpreview.publish_clip',req,seller);
+  const {clip}=f.call('buyerpreview.clip',{listingId},null);
+  assert.equal(clip.sha256,saved.sha256);
+  const apng=chunks(Buffer.from(clip.data,'base64'));
+  assert.equal(apng.filter(c=>c.tag==='fcTL').length,48);
+  assert.ok(apng.every(c=>['IHDR','acTL','fcTL','IDAT','fdAT','IEND'].includes(c.tag)));
+  f.rights.preview.artifactSha256='e'.repeat(64);
+  assert.throws(()=>f.call('buyerpreview.clip',{listingId},null),err('NOT_FOUND'));
 });

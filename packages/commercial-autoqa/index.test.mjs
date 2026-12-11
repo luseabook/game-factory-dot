@@ -106,6 +106,15 @@ test("same version evidence cannot be replayed after an independently opened ver
   f.setProject({...p,versionId:"v2",buildSha256:"b".repeat(64)});
   assert.throws(()=>f.call("autoqa.submit",{runId:run.id,receipt}),error("AUTOQA_BUILD_NOT_READY"));
 });
+test("audio-required plan refuses a visually valid receipt with no audio",()=>{
+  const f=setup();
+  const run=f.call("autoqa.create",{versionId:p.versionId,artifactId:p.artifactId,buildSha256:p.buildSha256,
+    rulesetId,audioRequired:true}).run;
+  assert.equal(run.plan.audioRequired,true);
+  assert.throws(()=>f.call("autoqa.submit",{runId:run.id,receipt:fixture(run.plan,f.key.privateKey)}),
+    error("AUTOQA_RECEIPT_UNVERIFIED"));
+  assert.equal(lookupReport(f.db,run.id),null);
+});
 
 test("infrastructure retries preserve plan seeds and build and cannot downgrade quality",()=>{
   const f=setup();

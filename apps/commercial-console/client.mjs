@@ -35,7 +35,7 @@ const fallback={
   422:'输入没有通过服务端校验，请核对字段。',
   429:'请求过于频繁，请稍后用原内容重试。',
 };
-export function isToken(token){return typeof token==='string'&&/^[A-Za-z0-9_-]{32,128}$/.test(token);}
+export function isToken(token){return typeof token==='string'&&(/^[A-Za-z0-9_-]{32,128}$/.test(token)||token.length<=18000&&/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token));}
 export function safeText(value, max=500){
   if(typeof value!=='string')return '';
   return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,'').slice(0,max);
@@ -95,13 +95,16 @@ export function verifyBlueprint(parsed) {
   if(!plain(parsed,['schemaVersion','id','title','family','seed','rules'])||parsed.schemaVersion!==1||
       !/^[a-z][a-z0-9-]{2,39}$/.test(typeof parsed.id==='string'?parsed.id:'')||typeof parsed.title!=='string'||
       !/^[\p{L}\p{N} ·、。-]{1,40}$/u.test(parsed.title)||!parsed.title.trim()||
-      !['dodge-collect','route-choice'].includes(parsed.family)||!n(parsed.seed,0,4294967295)) {
+      !['dodge-collect','route-choice','crate-push','sequence-memory'].includes(parsed.family)||!n(parsed.seed,0,4294967295)) {
     throw new Error('文件不是版本 1 的声明式蓝图。仅允许标识、名称、玩法类型、种子与数值规则。');
   }
   const r=parsed.rules;
   const valid=parsed.family==='dodge-collect'?
     plain(r,['lanes','turns','lives','target'])&&n(r.lanes,3,5)&&n(r.turns,6,20)&&n(r.lives,1,4)&&n(r.target,1,r.turns):
-    plain(r,['rounds','startEnergy','maxEnergy','target','obstacleRate'])&&n(r.rounds,4,12)&&n(r.startEnergy,4,16)&&n(r.maxEnergy,r.startEnergy,24)&&n(r.target,1,r.rounds)&&n(r.obstacleRate,20,80);
+    parsed.family==='route-choice'?plain(r,['rounds','startEnergy','maxEnergy','target','obstacleRate'])&&n(r.rounds,4,12)&&n(r.startEnergy,4,16)&&n(r.maxEnergy,r.startEnergy,24)&&n(r.target,1,r.rounds)&&n(r.obstacleRate,20,80):
+    parsed.family==='crate-push'?plain(r,['grid','moveLimit'])&&n(r.moveLimit,6,60)&&Array.isArray(r.grid)&&
+      r.grid.length>=5&&r.grid.length<=9&&r.grid.every(row=>typeof row==='string'&&row.length>=5&&row.length<=9&&/^[#.PBG+*]+$/.test(row)):
+    plain(r,['rounds','initialLength','maxMistakes','colors'])&&n(r.rounds,3,6)&&n(r.initialLength,2,4)&&n(r.maxMistakes,1,3)&&n(r.colors,3,4);
   if(!valid)throw new Error('蓝图参数超出允许范围，或包含未支持字段。');
   return parsed;
 }
@@ -116,8 +119,9 @@ export async function decodeForm(form,spec) {
       if(!file&&f.required===false)continue;
       if(!file||file.size<1||file.size>f.maxBytes||!file.name.toLowerCase().endsWith('.json'))throw new Error('请选择非空的 .json 文件。文件最多 '+Math.floor(f.maxBytes/1024)+' KiB。');
       let decoded;
-      try{decoded=JSON.parse(await file.text());}catch{throw new Error('蓝图文件无法解析为有效 JSON。');}
-      values[f.key]=verifyBlueprint(decoded);
+      try{decoded=JSON.parse(await file.text());}catch{throw new Error('文件无法解析为有效 JSON。');}
+      if(f.key!=='blueprint'&&!isRecord(decoded))throw new Error('需要 JSON 对象。');
+      values[f.key]=f.key==='blueprint'?verifyBlueprint(decoded):decoded;
       continue;
     }
     if(f.type==='file'){
@@ -156,7 +160,8 @@ export async function decodeForm(form,spec) {
     }
   }
   if(spec.id==='market.status'&&Boolean(values.listingId)===Boolean(values.orderId))throw new Error('请只填写一个挂牌 ID 或订单 ID。');
-  if(spec.id==='blueprint.register'&&Boolean(values.blueprint)===Boolean(values.gatewayJobId))throw new Error('请只选择一个蓝图文件或填写一个网关任务 ID。');
+  if(spec.id==='blueprint.register'&&([values.blueprint,values.gatewayJobId,values.contentPlanId].filter(Boolean).length!==1||Boolean(values.contentPlanId)!==Boolean(values.levelId)))
+    throw new Error('请只选择蓝图文件、网关任务或制作方案关卡其中一项。');
   if(spec.id==='production.register_build'&&Boolean(values.artifactId)===Boolean(values.jobId))throw new Error('请只填写一个已核实的执行任务 ID 或产物 ID。');
   if(spec.id==='art.register'){
     if(Boolean(values.base64)===Boolean(values.gatewayJobId))throw new Error('请只选择素材文件或网关任务其中一项。');

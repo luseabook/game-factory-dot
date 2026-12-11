@@ -16,12 +16,15 @@ import * as release from '../../packages/commercial-release/index.mjs';
 import * as art from '../../packages/commercial-art/index.mjs';
 import * as content from '../../packages/commercial-content/index.mjs';
 import * as autoqa from '../../packages/commercial-autoqa/index.mjs';
+import * as repair from '../../packages/commercial-repair/index.mjs';
 import * as assembly from '../../packages/commercial-assembly/index.mjs';
 import * as isolation from '../../packages/commercial-isolation/index.mjs';
 import * as buyerpreview from '../../packages/commercial-buyer-preview/index.mjs';
 import {createOidcVerifier} from '../../packages/commercial-isolation/identity.mjs';
 import {canon,marketContext} from './authority.mjs';
 import {installStripeBindings,configuredStripe,readStripeEvent} from './stripe.mjs';
+import {verifyPreviewClipBundle,readBoundClipBundle} from './preview-clip.mjs';
+import {installInstitutionBindings,configuredInstitution,readInstitutionEvent} from './institution.mjs';
 import {collectBuild} from '../control-plane/builds.mjs';
 import {RULESET_ID as builtInRule} from '../../packages/graybox/engine.mjs';
 
@@ -41,9 +44,12 @@ const dbPath=path('FACTORY_COMMERCIAL_DB','.factory/commercial.sqlite');
 mkdirSync(dirname(dbPath),{recursive:true,mode:0o700});
 const db=new DatabaseSync(dbPath);
 db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=4000;');
-for(const pkg of [base,production,runner,delivery,market,gateway,blueprints,stream,release,art,content,autoqa,assembly,isolation,buyerpreview])pkg.install(db);
+for(const pkg of [base,production,runner,delivery,market,gateway,blueprints,stream,release,art,content,autoqa,repair,assembly,isolation,buyerpreview])pkg.install(db);
 installStripeBindings(db);
+installInstitutionBindings(db);
 const stripeWebhook=process.env.FACTORY_STRIPE_WEBHOOK_ENABLED==='operator-reviewed'?configuredStripe(authority):null;
+const institutionWebhook=process.env.FACTORY_INSTITUTION_WEBHOOK_ENABLED==='operator-reviewed'?configuredInstitution(authority):null;
+const externalProvider=[authority.institution,authority.stripe].some(x=>x?.enabled===true&&x.providerId===authority.provider?.id);
 db.exec(`CREATE TABLE IF NOT EXISTS commercial_receipt(
   tenant TEXT NOT NULL,user TEXT NOT NULL,operation_key TEXT NOT NULL,digest TEXT NOT NULL,body TEXT NOT NULL,
   PRIMARY KEY (tenant,user,operation_key)
@@ -53,9 +59,9 @@ const at='127.0.0.1',port=Number(process.env.COMMERCIAL_PORT||4180);
 if(!Number.isSafeInteger(port)||port<1024||port>65535)throw new Error('Invalid commercial port');
 const target='http://'+at+':'+port;
 const fail=(code,message,status=409)=>{throw Object.assign(new Error(message),{code,status});};
-const readOnly=new Set(['account.me','account.audit','account.templates','gateway.list','gateway.result','billing.balance','billing.ledger','vault.list','production.list','production.get','runner.list','runner.get','delivery.list','materials.list','market.list','market.status','blueprint.list','blueprint.get','stream.frame','stream.status','release.list','release.status','art.list','content.prompt','content.list','content.get','autoqa.list','autoqa.get','autoqa.rework','autoqa.evidence','assembly.list','assembly.get','isolation.list','buyerpreview.clip','buyerpreview.frame','buyerpreview.status','ops.summary']);
+const readOnly=new Set(['account.me','account.audit','account.templates','gateway.list','gateway.result','billing.balance','billing.ledger','vault.list','production.list','production.get','runner.list','runner.get','delivery.list','materials.list','market.list','market.status','blueprint.list','blueprint.get','stream.frame','stream.status','release.list','release.status','art.list','content.prompt','content.list','content.get','autoqa.list','autoqa.get','autoqa.rework','autoqa.evidence','assembly.list','assembly.get','assembly.get_promoted','repair.get','repair.list','isolation.list','buyerpreview.clip','buyerpreview.frame','buyerpreview.status','ops.summary']);
 const nonReceipt=new Set(['delivery.ticket','delivery.redeem','runner.claim','isolation.claim']);
-const modules={production,runner,delivery,materials:delivery,market,gateway,blueprint:blueprints,stream,release,art,content,autoqa,assembly,isolation,buyerpreview,account:base,ops:base,billing:base,vault:base};
+const modules={production,runner,delivery,materials:delivery,market,gateway,blueprint:blueprints,stream,release,art,content,autoqa,repair,assembly,isolation,buyerpreview,account:base,ops:base,billing:base,vault:base};
 const jwtConfig={
   project:(sql,id)=>production.lookupProject(sql,id),
   history:(sql,id)=>delivery.deliveryHistory(sql,id),
@@ -72,7 +78,7 @@ const jwtConfig={
     return moved?.tenantId===order.buyerTenantId&&moved.ownerEpoch>terms.ownerEpoch;
   },
 };
-const marketAdapter=marketContext(authority,jwtConfig);
+const marketAdapter=marketContext(authority,jwtConfig,{externalProvider,externalReady:!!institutionWebhook||stripeWebhook?.mode==='TEST'});
 const releaseAuthority={
   enabled:authority.releaseEnabled===true,
   allowScope(input){return Array.isArray(authority.releaseScopes)&&authority.releaseScopes.some(r=>r.approved===true&&
@@ -84,7 +90,13 @@ const releaseAuthority={
       const verified=art.resolveArtManifest({db,actor:{...actor,tenantId:input.tenantId},now:Date.now(),
         resolveProject:id=>production.lookupProject(db,id),verifyArtRights},{
           projectId:input.projectId,versionId:input.versionId,buildSha256:input.buildSha256});
-      if(!verified||verified.manifestSha256!==r.digest)return null;
+      if(!verified||verified.manifestSha256!==r.digest){
+        const p=production.lookupProject(db,input.projectId);
+        if(!p?.promotedAssembly||p.tenantId!==input.tenantId||p.versionId!==input.versionId||p.buildSha256!==input.buildSha256)return null;
+        const ctx=makeContext({tenantId:p.tenantId,role:'auditor',userId:'release-art-verify'});
+        const rebound=assembly.resolvePromotedAssembly(ctx,{projectId:p.id,versionId:p.versionId,buildSha256:p.buildSha256,rulesetId:p.rulesetId});
+        if(!rebound||rebound.promotion.artManifestSha256!==r.digest)return null;
+      }
     }
     return {...r};
   },
@@ -127,7 +139,7 @@ function buyerListing({listingId,actor,purpose,proofRef}){
   if(!base.keySafe(listingId)||authority.buyerPreviewEnabled!==true)return null;
   const row=db.prepare("SELECT body FROM market_listings WHERE id=? AND state='ACTIVE'").get(listingId);
   const listing=row&&parse(row.body),terms=listing?.terms;
-  if(!terms||terms.buildSha256!==knownBuiltInSha||builtIn.sha256!==knownBuiltInSha)return null;
+  if(!terms)return null;
   const p=production.lookupProject(db,terms.projectId);
   if(!p||p.ownerEpoch!==terms.ownerEpoch||p.versionId!==terms.versionId||p.buildSha256!==terms.buildSha256||
      !jwtConfig.releaseCheck(db,p,{tenantId:p.tenantId,role:'buyer',userId:'approved-preview-gateway'}))return null;
@@ -136,8 +148,20 @@ function buyerListing({listingId,actor,purpose,proofRef}){
   if(!license||purpose==='publish'&&(actor?.tenantId!==p.tenantId||proofRef!==license.reference))return null;
   const eligible=purpose!=='buyer'||(Array.isArray(authority.previewBuyers)&&authority.previewBuyers.some(x=>x.listingId===listingId&&x.tenantId===actor?.tenantId&&
     x.userId===actor?.userId&&x.eligible===true&&x.reference===proofRef&&x.validUntil>Date.now()));
-  return {listingId,sellerTenantId:p.tenantId,versionId:p.versionId,buildSha256:p.buildSha256,ownerEpoch:p.ownerEpoch,state:'ACTIVE',
-    licensed:true,licenseSha256:license.licenseSha256,eligible,kernel:'switchlane-v1'};
+  const bound={listingId,sellerTenantId:p.tenantId,versionId:p.versionId,buildSha256:p.buildSha256,ownerEpoch:p.ownerEpoch,state:'ACTIVE',
+    licensed:true,licenseSha256:license.licenseSha256,eligible};
+  if(knownBuiltInSha===p.buildSha256&&builtIn.sha256===knownBuiltInSha)return {...bound,kernel:'switchlane-v1'};
+  if((purpose==='buyer'&&!eligible)||license.versionId!==p.versionId||license.artifactId!==p.artifactId||!base.digestSafe(license.artifactSha256))return null;
+  // Reopen only a current seller-owned signed artifact inside the authority
+  // resolver. The caller receives only verified raster pages, never this object.
+  const internal=makeContext({tenantId:p.tenantId,role:'auditor',userId:'preview-binding-verifier'});
+  const input={projectId:p.id,versionId:p.versionId,artifactId:p.artifactId,buildSha256:p.buildSha256,rulesetId:p.rulesetId};
+  const packaged=p.promotedAssembly?assembly.getPromotedAssemblyPackage(internal,input):blueprints.getVerifiedPackage(internal,p,p.artifactId);
+  if(packaged?.sha256!==license.artifactSha256)return null;
+  const source=internal.resolveRepairBlueprint(input);
+  if(!source?.blueprint||!base.digestSafe(source.artifact.sourceDigest))return null;
+  return {...bound,kernel:'blueprint-h5-v1',preview:{verified:true,artifactId:p.artifactId,artifactSha256:packaged.sha256,
+    blueprintSha256:source.artifact.sourceDigest,rulesetId:p.rulesetId,blueprint:source.blueprint}};
 }
 function configuredBuyerPool(ctx,args){
   for(const p of Array.isArray(ctx.pools)?ctx.pools:[]){
@@ -177,9 +201,18 @@ function makeContext(actor){
     resolveProject:id=>jwtConfig.project(db,id),
     pools:authority.isolationPools,isolationEnabled:authority.isolationEnabled===true,isolationAttestationKey:authority.isolationAttestationKey,
     resolveIsolatedInput:({project,kind})=>Array.isArray(authority.isolatedInputs)?authority.isolatedInputs.find(x=>x.tenantId===actor.tenantId&&x.projectId===project.id&&x.versionId===project.versionId&&x.buildSha256===project.buildSha256&&x.kind===kind):null,
-    resolveBuyerPreview:buyerListing,resolveBuyerPool:args=>configuredBuyerPool(ctx,args),resolveIsolatedBuyerFrame:()=>null,
-    confirmBuyerCleanup:binding=>Array.isArray(authority.isolatedCleanup)&&authority.isolatedCleanup.some(x=>x.verified===true&&x.poolId===binding.poolId&&x.attestationSha256===binding.attestationSha256&&x.sessionId===binding.sessionId),
-    requireAutoQaEvidence:authority.requireAutoQaEvidence===true,autoQaVerificationKey:authority.autoQaVerificationKey,
+    resolveBuyerPreview:buyerListing,
+    resolveBuyerPreviewClip:scope=>{
+      if(actor.role!=='owner')return null;
+      const row=Array.isArray(authority.previewClipBundles)&&authority.previewClipBundles.find(x=>
+        x.enabled===true&&x.tenantId===actor.tenantId&&x.listingId===scope.listingId&&x.versionId===scope.versionId&&x.artifactSha256===scope.artifactSha256);
+      if(!row)return null;
+      const pool=isolation.approvedPool(ctx,row.poolId,'BUYER_PREVIEW');
+      if(!pool)return null;
+      return verifyPreviewClipBundle(readBoundClipBundle(row.file,row.bundleSha256),{scope,pool,now:ctx.now});
+    },resolveBuyerPool:args=>configuredBuyerPool(ctx,args),resolveIsolatedBuyerFrame:()=>null,
+    confirmBuyerCleanup:binding=>Array.isArray(authority.isolatedCleanup)&&authority.isolatedCleanup.some(x=>x.verified===true&&x.poolId===binding.poolId&&x.attestationSha256===binding.attestationSha256&&x.sessionId===binding.sessionId&&x.generation===binding.generation),
+    requireAutoQaEvidence:authority.requireAutoQaEvidence===true,requireAutoQaAudio:authority.requireAutoQaAudio===true,autoQaVerificationKey:authority.autoQaVerificationKey,
     verifyRunnerInput,
     resolveRunnerResult:id=>{
       const proven=runner.lookupResult?.(db,id,actor.tenantId);
@@ -189,21 +222,43 @@ function makeContext(actor){
     blueprintSigningKey:signingKey,blueprintVerificationKey:verificationKey,assemblySigningKey:signingKey,assemblyVerificationKey:verificationKey,release:releaseAuthority,verifyArtRights,
     verifyStreamProject:(p,a)=>!!p&&p.tenantId===a.tenantId&&p.candidateId==='candidate-b'&&p.buildSha256===knownBuiltInSha&&
       p.buildSha256===builtIn.sha256&&p.qualityStatus==='PASS'&&['WAITING_PLAYTEST','APPROVED_SELF','APPROVED_LISTING'].includes(p.state),
-    verifyArtifact:x=>knownArtifact(x)||blueprints.verifyDeliverable(ctx,x),
+    verifyArtifact:x=>x.project.promotedAssembly&&x.kind==='PLAYABLE_PACKAGE'
+      ? assembly.verifyPromotedDeliverable(ctx,x)
+      : knownArtifact(x)||blueprints.verifyDeliverable(ctx,x),
     verifyRecipient:ref=>settings.principals.some(p=>p.tenantId===ref.tenantId&&p.userId===ref.userId),
-    assertDeliveryAllowed:(project,scope)=>{if(typeof market.assertDeliveryAllowed==='function')market.assertDeliveryAllowed(db,project,scope);else if(marketAdapter.enabled)fail('MARKET_AUTHORITY_UNAVAILABLE','交易权属待核实',409);}
+    assertDeliveryAllowed:(project,scope)=>{
+      if(project.promotedAssembly&&!assembly.resolvePromotedAssembly({...ctx,actor:{tenantId:project.tenantId,role:'auditor',userId:'delivery-art-verify'}},
+        {projectId:project.id,versionId:project.versionId,artifactId:project.artifactId,buildSha256:project.buildSha256,rulesetId:project.rulesetId}))
+        fail('DELIVERY_UNAVAILABLE','组装件权利已经失效或无法核实',403);
+      if(typeof market.assertDeliveryAllowed==='function')market.assertDeliveryAllowed(db,project,scope);
+      else if(marketAdapter.enabled)fail('MARKET_AUTHORITY_UNAVAILABLE','交易权属待核实',409);
+    }
   };
   ctx.authorizeAssemblyDownload=(record,a)=>Array.isArray(authority.assemblyExports)&&authority.assemblyExports.some(x=>
     x.approved===true&&x.validUntil>ctx.now&&x.userId===a.userId&&x.tenantId===a.tenantId&&
-    ['projectId','versionId','baseBuildSha256','buildSha256','packageSha256'].every(k=>x[k]===record[k]));
+    ['projectId','versionId','baseBuildSha256','buildSha256','packageSha256','promotionSha256'].every(k=>x[k]===record[k]));
   ctx.resolveBlueprintArtifact=input=>blueprints.verifiedArtifact(ctx,input);
   ctx.resolveContentInput=input=>content.resolveBuildInput(ctx,input);
   ctx.resolveAssemblyBlueprint=input=>blueprints.getVerifiedPackage(ctx,production.lookupProject(db,input.projectId),input.artifactId);
+  ctx.resolveAssemblyBlueprintSource=input=>blueprints.verifiedBlueprintSource(ctx,input);
+  ctx.pinAssemblyPromotion=input=>assembly.pinAssemblyPromotion(ctx,input);
   ctx.resolveAutoQaReport=runId=>autoqa.lookupReport(db,runId);
-  ctx.resolveAutoQaInput=input=>{
+  ctx.resolveRepairBlueprint=input=>{
     const source=blueprints.verifiedBlueprintSource(ctx,input);
+    if(source)return source;
+    const promoted=assembly.resolvePromotedAssembly(ctx,input);
+    if(!promoted)return null;
+    const {promotion:p}=promoted;
+    const artifact={...Object.fromEntries(['tenantId','ownerEpoch','projectId','versionId','artifactId','buildSha256','rulesetId','sourceDigest'].map(k=>[k,p[k]])),artifactBound:true};
+    return {artifact,blueprint:promoted.blueprint};
+  };
+  ctx.resolveAutoQaInput=input=>{
+    const source=blueprints.verifiedBlueprintSource(ctx,input)??assembly.resolvePromotedAssembly?.(ctx,input);
     if(!source)return null;
-    const seeds=production.lookupAutoQaLedger(db,input.projectId)?.seeds;
+    const ledger=production.lookupAutoQaLedger(db,input.projectId);
+    const pinned=repair.lookupRepairSeeds(db,input);
+    if(pinned&&canon([...pinned].sort((a,b)=>a-b))!==canon([...(ledger?.seeds??[])].sort((a,b)=>a-b)))return null;
+    const seeds=ledger?.seeds;
     return seeds?.length===3?{blueprint:source.blueprint,seeds}:null;
   };
   ctx.registerDelivery=input=>delivery.handle(ctx,'delivery.register',input);
@@ -216,6 +271,12 @@ async function processAction(actor,req,{action,body:b}={}){
   const pkg=modules[action.split('.')[0]];
   if(!pkg)fail('NOT_FOUND','未知操作',404);
   const ctx=makeContext(actor);
+  if(action==='autoqa.create'||action==='autoqa.retry'){
+    const p=base.keySafe(b.projectId)?production.lookupProject(db,b.projectId):null;
+    if(p?.tenantId===actor.tenantId&&(p.promotedAssembly||repair.lookupRepairSeeds(db,{
+      tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,projectId:p.id,versionId:p.versionId
+    })))ctx.requireAutoQaAudio=true;
+  }
   if(action==='buyerpreview.status'||action==='buyerpreview.close')await prefetchBuyerCleanup(ctx,b);
   if(action==='buyerpreview.frame'){
     const result=await prefetchBuyerFrame(ctx,b);
@@ -232,7 +293,7 @@ async function processAction(actor,req,{action,body:b}={}){
         x.buildSha256===run.buildSha256&&x.projectId===run.projectId&&x.versionId===run.versionId);
       if(!allowed||run.state!=='NEEDS_CAPTURE'||!p||p.state!=='QUALITY_PENDING'||p.versionId!==run.versionId||p.buildSha256!==run.buildSha256)
         fail('FORBIDDEN','采集工作包未授权或不在当前终评版本',403);
-      const artifact=blueprints.getVerifiedPackage(ctx,p,run.artifactId);
+      const artifact=blueprints.getVerifiedPackage(ctx,p,run.artifactId)??assembly.getPromotedAssemblyPackage?.(ctx,run.plan.binding);
       if(!artifact)fail('NOT_FOUND','签名包不可用',404);
       db.prepare('INSERT INTO comm_audit(tenant,actor,action,status,at) VALUES(?,?,?,?,?)')
         .run(actor.tenantId,actor.userId,action,'RECORDED',ctx.now);
@@ -255,7 +316,7 @@ async function processAction(actor,req,{action,body:b}={}){
       if(r){
         if(r.digest!==fingerprint)fail('IDEMPOTENCY_CONFLICT','业务键已用于另一操作',409);
         const prior=parse(r.body);
-        if(/^(?:production|delivery|materials|blueprint|release|art|content|autoqa|assembly|isolation)\./.test(action)){
+        if(/^(?:production|delivery|materials|blueprint|release|art|content|autoqa|repair|assembly|isolation)\./.test(action)){
           const id=b.projectId??prior.project?.id??prior.artifact?.projectId??prior.release?.projectId??prior.evidence?.projectId??prior.asset?.projectId??prior.plan?.projectId??prior.run?.projectId??prior.assembly?.projectId??prior.job?.projectId;
           if(id&&production.lookupProject(db,id)?.tenantId!==actor.tenantId)fail('NOT_FOUND','当前主体无权获取旧回执',404);
         }
@@ -263,9 +324,26 @@ async function processAction(actor,req,{action,body:b}={}){
         return prior;
       }
     }
-    if(action.startsWith('production.')&&typeof b.projectId==='string'&&market.marketLineageLock(db,{projectId:b.projectId}))
+    if((action.startsWith('production.')||action==='repair.apply')&&typeof b.projectId==='string'&&market.marketLineageLock(db,{projectId:b.projectId}))
       fail('MARKET_PRODUCTION_FROZEN','挂牌或锁单期间冻结本项目的修改',409);
-    const result=pkg.handle(ctx,action,b);
+    let result;
+    if(action==='repair.apply'){
+      const proposal=repair.validateRepairProposal(ctx,b);
+      const expected={
+        proposalId:proposal.id,projectId:proposal.binding.projectId,versionId:proposal.binding.versionId,buildSha256:proposal.binding.buildSha256,
+        rulesetId:proposal.binding.rulesetId,sourceDigest:proposal.capture.sourceDigest,autoQaRunId:proposal.capture.runId,
+        tenantId:actor.tenantId,ownerEpoch:proposal.binding.ownerEpoch
+      };
+      // Only this atomic internal action may supply a trusted repair proof.
+      ctx.resolveTrustedRepair=bind=>canon(bind)===canon(expected)?{...expected,proposedSourceDigest:proposal.newSourceDigest}:null;
+      const opened=production.handle(ctx,'production.start_rework',{projectId:b.projectId,versionId:b.versionId,revision:b.revision,
+        changeNote:'由已签名失败证据和固定规则生成的约束修复，必须重新独立验收。',repairProposalId:proposal.id}).project;
+      const binding={projectId:opened.id,versionId:opened.versionId,revision:opened.revision};
+      const {artifact}=blueprints.handle(ctx,'blueprint.register',{...binding,blueprint:proposal.blueprint});
+      const linked=production.handle(ctx,'production.register_blueprint',{...binding,artifactId:artifact.id});
+      const lineage=repair.linkRepairVersion(ctx,{projectId:opened.id,versionId:opened.versionId,proposalId:proposal.id,artifactId:artifact.id});
+      result={project:linked.project,artifact,lineage};
+    }else result=pkg.handle(ctx,action,b);
     if(result===undefined)fail('NOT_FOUND','未知操作',404);
     db.prepare('INSERT INTO comm_audit(tenant,actor,action,status,at) VALUES(?,?,?,?,?)').run(actor.tenantId,actor.userId,action,'RECORDED',ctx.now);
     if(!nonReceipt.has(action))db.prepare('INSERT INTO commercial_receipt VALUES(?,?,?,?,?)').run(actor.tenantId,actor.userId,k,fingerprint,JSON.stringify(result));
@@ -285,7 +363,7 @@ const server=http.createServer(async(req,res)=>{
     const u=new URL(req.url,target);
     if(req.method==='GET'&&['/','/commercial'].includes(u.pathname)){res.writeHead(302,{Location:'/commercial/'});return res.end();}
     if(req.method==='GET'&&u.pathname==='/commercial/health')return json(res,200,{ok:true,stage:'COMMERCIAL_STAGING',
-      capabilities:{tenantAuth:true,production:true,blueprint:!!signingKey,stream:true,release:releaseAuthority.enabled,art:true,billing:true,billingCredit:authority.creditEnabled===true,materials:true,runner:true,byok:!!vaultKey,delivery:true,market:marketAdapter.enabled,providerReceipts:marketAdapter.enabled,externalSandbox:authority.isolationEnabled===true&&Array.isArray(authority.isolationPools)&&authority.isolationPools.length>0,oidc:!!authority.oidc?.issuers?.length,productionContent:true,autoqa:true,assembly:!!signingKey,buyerPreview:authority.buyerPreviewEnabled===true,liveModel:false,modelGatewayConfigured:!!vaultKey&&Array.isArray(authority.routes)&&authority.routes.length>0,livePayment:false,productionDeployment:false}});
+      capabilities:{tenantAuth:true,production:true,blueprint:!!signingKey,stream:true,release:releaseAuthority.enabled,art:true,billing:true,billingCredit:authority.creditEnabled===true,materials:true,runner:true,byok:!!vaultKey,delivery:true,market:marketAdapter.enabled,providerReceipts:marketAdapter.enabled,institutionSettlement:marketAdapter.enabled&&!!institutionWebhook,externalSandbox:authority.isolationEnabled===true&&Array.isArray(authority.isolationPools)&&authority.isolationPools.length>0,oidc:!!authority.oidc?.issuers?.length,productionContent:true,autoqa:true,autoQaAudioRequired:authority.requireAutoQaAudio===true,assembly:!!signingKey,buyerPreview:authority.buyerPreviewEnabled===true,liveModel:false,modelGatewayConfigured:!!vaultKey&&Array.isArray(authority.routes)&&authority.routes.length>0,livePayment:false,productionDeployment:false}});
     if(req.method==='GET'&&u.pathname==='/commercial/')return sendStatic(res,'index.html');
     if(req.method==='GET'&&u.pathname==='/commercial/preview/clip'){
       if(authority.buyerPublicEnabled!==true)fail('NOT_FOUND','没有公开预告',404);
@@ -296,17 +374,20 @@ const server=http.createServer(async(req,res)=>{
     }
     const asset=/^\/commercial\/([a-zA-Z0-9_.-]+\.(?:m?js|css|svg))$/.exec(u.pathname);
     if(req.method==='GET'&&asset&&asset[1]!=='server.mjs')return sendStatic(res,asset[1]);
-    if(req.method==='POST'&&u.pathname==='/commercial/provider/stripe-webhook'){
-      if(!stripeWebhook||!marketAdapter.enabled)fail('NOT_FOUND','未找到',404);
-      const signature=req.headers['stripe-signature'];
+    const stripePath=u.pathname==='/commercial/provider/stripe-webhook';
+    const institutionPath=u.pathname==='/commercial/provider/institution-webhook';
+    if(req.method==='POST'&&(stripePath||institutionPath)){
+      if(!marketAdapter.enabled||!(stripePath?stripeWebhook?.mode==='TEST':institutionWebhook))fail('NOT_FOUND','未找到',404);
+      const signature=req.headers[stripePath?'stripe-signature':'x-game-factory-institution-signature'];
       if(typeof signature!=='string'||signature.length>512||String(req.headers['content-type']||'').split(';')[0].trim().toLowerCase()!=='application/json')
         fail('PAYMENT_RECEIPT_INVALID','机构回执不符合要求',400);
-      const chunks=[];let bytes=0;
-      for await(const part of req){bytes+=part.length;if(bytes>256*1024)fail('TOO_LARGE','回执超过限制',413);chunks.push(part);}
-      const actor={tenantId:authority.provider.tenantId,userId:'stripe-webhook',role:'provider'};
+      const chunks=[];let bytes=0;const max=stripePath?256*1024:64*1024;
+      for await(const part of req){bytes+=part.length;if(bytes>max)fail('TOO_LARGE','回执超过限制',413);chunks.push(part);}
+      const actor={tenantId:authority.provider.tenantId,userId:stripePath?'stripe-webhook':'institution-webhook',role:'provider'};
       const ctx=makeContext(actor);
       begin(()=>{
-        const receipt=readStripeEvent({db,authority,stripe:stripeWebhook,body:Buffer.concat(chunks),signature});
+        const packet={db,authority,body:Buffer.concat(chunks),signature};
+        const receipt=stripePath?readStripeEvent({...packet,stripe:stripeWebhook}):readInstitutionEvent({...packet,institution:institutionWebhook});
         if(!receipt)fail('PAYMENT_RECEIPT_INVALID','签名、对象或冻结业务绑定未核实',400);
         ctx.market={...marketAdapter,verifyReceipt:(input,who)=>input.payload===receipt&&who===actor?receipt:null};
         const result=market.handle(ctx,'market.receipt',{payload:receipt});

@@ -113,6 +113,14 @@ try{
   assert.match(artifact.buildSha256,/^[a-f0-9]{64}$/);
   assert.equal(typeof artifact.signature.value,'string');
   assert.equal((await page.locator('#records').innerText()).includes(artifact.signature.value),false);
+  await jump('qa');await pick('autoqa.list');
+  await fill('projectId',blueprintProject.id);
+  const listingResponse=page.waitForResponse(r=>r.request().postDataJSON()?.action==='autoqa.list');
+  await page.locator('#review-command').click();
+  assert.deepEqual(await (await listingResponse).json(),{runs:[]});
+  await jump('buyer');
+  assert.equal(await page.locator('#command-select option[value="buyerpreview.open"]').isDisabled(),true);
+  await page.locator('#buyer-screen').waitFor({state:'hidden'});
   await jump('production');await pick('production.register_blueprint');
   await fill('projectId',blueprintProject.id);await fill('versionId',blueprintProject.versionId);await fill('revision',blueprintProject.revision);await fill('artifactId',artifact.id);
   const linked=await submit('production.register_blueprint');

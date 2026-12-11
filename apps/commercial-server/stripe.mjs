@@ -25,6 +25,7 @@ export function frozenStripeInstruction(db,authority,rawId,providerId){
 export function configuredStripe(authority,{env=process.env,transport=async()=>{throw Error('Outbound payment transport not enabled here');}}={}){
   const s=authority.stripe;
   if(!s?.enabled||!authority.provider?.id||s.providerId!==authority.provider.id)return null;
+  if(authority.institution?.enabled===true&&authority.institution.providerId===s.providerId)return null;
   return createStripeAdapter({enabled:true,mode:s.mode||'TEST',providerId:s.providerId,
     secretKey:env.FACTORY_STRIPE_RESTRICTED_KEY,webhookSecret:env.FACTORY_STRIPE_WEBHOOK_SECRET,
     expectedAccount:s.expectedAccount||null,transport,
@@ -36,7 +37,10 @@ export function configuredStripe(authority,{env=process.env,transport=async()=>{
       (x.sourceChargeId||null)===(i.sourceChargeId||null))});
 }
 export function readStripeEvent({db,authority,stripe,body,signature}){
-  if(!stripe)return null;
+  // Card/Connect settlement is not evidence of legally segregated market custody.
+  // The Stripe receipt bridge is a TEST-only accounting fixture; live market
+  // balances advance exclusively via a configured institutional custody route.
+  if(!stripe||stripe.mode!=='TEST'||authority.institution?.enabled===true&&authority.institution.providerId===stripe.providerId)return null;
   try{
     // Untrusted event content is used only to locate a server-owned instruction.
     const parsed=JSON.parse(body.toString('utf8')),metadata=parsed.data?.object?.metadata;

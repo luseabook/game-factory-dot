@@ -18,8 +18,12 @@
     </section>
     <section class="machine" aria-label="试玩台">
       <div class="machine-top"><span id="round"></span><span id="resources"></span></div>
+      <div class="sound-control">
+        <button type="button" id="sound-toggle" data-testid="blueprint-sound" aria-label="游戏音效" aria-pressed="true" aria-describedby="sound-state">音效开启</button>
+        <output id="sound-state" data-testid="blueprint-sound-state" data-state="gesture-required" aria-live="polite">开始后播放音效，可随时静音。</output>
+      </div>
       <canvas id="board" width="600" height="335" role="img" aria-label="游戏图示"></canvas>
-      <p id="round-description"></p>
+      <p id="round-description" aria-live="polite"></p>
       <details id="board-coordinate-detail" hidden><summary>棋盘坐标说明</summary><p id="game-readout"></p></details>
       <button id="start" type="button" data-testid="blueprint-start">开始试玩</button>
       <div class="targets" id="options" aria-label="本轮动作" hidden></div>

@@ -1,4 +1,4 @@
-import { inflateSync } from 'node:zlib';
+import { deflateSync,inflateSync } from 'node:zlib';
 import { DEFAULT_SEED,simulate } from '../graybox/engine.mjs';
 import { WIDTH,HEIGHT,renderFrame } from '../commercial-stream/frame.mjs';
 
@@ -9,6 +9,31 @@ function chunk(label,bytes){const body=Buffer.concat([Buffer.from(label),bytes])
 export const CLIP_DURATION_MS=12_000,CLIP_FRAMES=48;
 const FRAME_MS=CLIP_DURATION_MS/CLIP_FRAMES;
 const rgbBytes=(WIDTH*3+1)*HEIGHT;
+const stride=WIDTH*3+1;
+function paeth(a,b,c){
+  const p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);
+  return pa<=pb&&pa<=pc?a:pb<=pc?b:c;
+}
+function canonicalPixels(raw){
+  // Consume only decoded RGB information. Re-filtering to fixed filter zero
+  // and re-deflating removes trailing zlib bytes and extra coding channels.
+  const pixels=Buffer.allocUnsafe(raw.length);
+  for(let y=0;y<HEIGHT;y++){
+    const row=y*stride,filter=raw[row];
+    if(filter>4)throw Error('Invalid row filter');
+    pixels[row]=0;
+    if(filter===0){raw.copy(pixels,row+1,row+1,row+stride);continue;}
+    for(let x=1;x<stride;x++){
+      const index=row+x;
+      const left=x>3?pixels[index-3]:0;
+      const above=y>0?pixels[index-stride]:0;
+      const corner=y>0&&x>3?pixels[index-stride-3]:0;
+      const predict=filter===1?left:filter===2?above:filter===3?((left+above)>>1):paeth(left,above,corner);
+      pixels[index]=(raw[index]+predict)&255;
+    }
+  }
+  return pixels;
+}
 
 /** Decode only the header and lossless pixel stream. Metadata, text, paths and links are not permitted. */
 export function frameParts(bytes){
@@ -32,8 +57,7 @@ export function frameParts(bytes){
   const compressed=Buffer.concat(data);
   const raw=inflateSync(compressed,{maxOutputLength:rgbBytes});
   if(raw.length!==rgbBytes)throw Error('Invalid raster dimensions');
-  for(let k=0;k<raw.length;k+=WIDTH*3+1)if(raw[k]>4)throw Error('Invalid row filter');
-  return {header,compressed};
+  return {header,compressed:deflateSync(canonicalPixels(raw),{level:4})};
 }
 export function sanitizePreviewFrame(input){const {header,compressed}=frameParts(input);return Buffer.concat([magic,chunk('IHDR',header),chunk('IDAT',compressed),chunk('IEND',Buffer.alloc(0))]);}
 
@@ -48,11 +72,11 @@ function animationFrame(i){
 }
 
 /** A real, finite APNG highlight: 48 raster frames × 250 ms, one play, no embedded private metadata. */
-export function buildLicensedClip(){
-  const first=animationFrame(0),ctl=Buffer.alloc(8);ctl.writeUInt32BE(CLIP_FRAMES);ctl.writeUInt32BE(1,4);
+function packClip(frameAt){
+  const first=frameAt(0),ctl=Buffer.alloc(8);ctl.writeUInt32BE(CLIP_FRAMES);ctl.writeUInt32BE(1,4);
   const all=[magic,chunk('IHDR',first.header),chunk('acTL',ctl)];let sequence=0;
   for(let i=0;i<CLIP_FRAMES;i++){
-    const frame=i?animationFrame(i):first,ctrl=Buffer.alloc(26);ctrl.writeUInt32BE(sequence++);
+    const frame=i?frameAt(i):first,ctrl=Buffer.alloc(26);ctrl.writeUInt32BE(sequence++);
     ctrl.writeUInt32BE(WIDTH,4);ctrl.writeUInt32BE(HEIGHT,8);ctrl.writeUInt16BE(FRAME_MS,20);ctrl.writeUInt16BE(1000,22);
     all.push(chunk('fcTL',ctrl));
     if(!i)all.push(chunk('IDAT',frame.compressed));
@@ -60,4 +84,13 @@ export function buildLicensedClip(){
   }
   all.push(chunk('IEND',Buffer.alloc(0)));
   return Buffer.concat(all);
+}
+export function buildLicensedClip(){return packClip(animationFrame);}
+
+/** True attested-frame packing: exact PNG pixel profile with no extra chunks or links. */
+export function packAttestedPreviewClip(frames){
+  if(!Array.isArray(frames)||frames.length!==CLIP_FRAMES)throw Error('Unexpected clip frame count');
+  const rawSize=frames.reduce((sum,b)=>sum+(b instanceof Uint8Array?b.length:Infinity),0);
+  if(rawSize>8*1024*1024)throw Error('Clip byte budget exceeded');
+  return packClip(i=>frameParts(frames[i]));
 }

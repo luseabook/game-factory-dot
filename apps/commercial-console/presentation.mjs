@@ -19,6 +19,8 @@ export const visibleLabels={
   sourceDigest:'输入摘要',blueprintSha256:'蓝图摘要',formatVersion:'编译格式',family:'玩法类型',keyId:'签名键 ID',seed:'种子',
   releaseId:'放行申请 ID',destination:'目的地',eligible:'当前有效',digest:'证据摘要',latestInputSeq:'已确认的动作序号',
   reviewerApprovedAt:'评审批准时间',ownerApprovedAt:'负责人批准时间',
+  proposalId:'修复候选 ID',policyId:'修复策略',repairedSourceDigest:'修复源摘要',autoQaRunId:'签名采证作业 ID',
+  runId:'采证作业 ID',planId:'方案 ID',assemblyId:'组装 ID',packageSha256:'包摘要',baseBuildSha256:'原构建摘要',releaseReady:'有独立放行',
   assetId:'素材 ID',anchorId:'锚点 ID',mediaType:'文件类型',decisionAt:'复核时间'
 };
 const wrappers={
@@ -28,13 +30,15 @@ const wrappers={
   listings:'挂牌',listing:'挂牌详情',orders:'订单',order:'订单详情',instruction:'支付指令',instructions:'支付指令',receipt:'回执',
   account:'身份',entries:'账目',reservations:'预留',reservation:'预留详情',build:'构建',decision:'裁决',balance:'账面状态',templates:'已登记原型',credentials:'密钥元数据',terms:'冻结条款',
   release:'放行详情',releases:'放行记录',evidence:'放行或评审证据',artifact:'产物或领取回执',manifest:'清单',session:'私有试玩会话',
-  asset:'素材详情',assets:'素材记录'
+  asset:'素材详情',assets:'素材记录',plan:'制作方案',plans:'制作方案',run:'采证作业',runs:'采证作业',report:'采证报告',
+  assembly:'签名组装包',assemblies:'签名组装包',package:'下载包',proposal:'修复候选',isolatedJobs:'隔离作业',gatewayJobs:'网关作业'
 };
 const stateNames={
   QUEUED:'排队中',RUNNING:'运行中',COMPLETE:'已完成',INFRA_FAILED:'执行环境故障',
   GRAYBOX_PENDING:'等待灰盒',LEDGER_PENDING:'等待制作账本',BUILD_PENDING:'等待构建',QUALITY_PENDING:'等待终评',
   WAITING_PLAYTEST:'等待人工裁决',APPROVED_SELF:'批准自用',APPROVED_LISTING:'批准申请挂牌',REWORK_QUEUED:'已排返工',ARCHIVED_KILLED:'已归档淘汰',
   GRAYBOX_REJECTED:'灰盒未过',REWORK_REQUIRED:'待返工',KILLED_QUALITY:'质量未达标',NEEDS_ATTENTION:'需处理',
+  PASS_FOR_REVIEW:'技术核验通过 · 等独立评审',REWORK_RECOMMENDED:'技术核验未通过',NEEDS_CAPTURE:'等待实际采集',
   AVAILABLE:'可用',ACTIVE:'活跃',LOCKED:'已锁定',PENDING:'待确认',SETTLED:'已结算',RELEASED:'已释放',CANCELLED:'已取消',CLOSED:'已关闭',
   ALLOWED:'获准',DENIED:'未获准',PASS:'通过',FAIL:'未通过',RETRY_INFRA:'环境故障 · 可重试',
   DRAFT_WITH_GAPS:'草稿 · 材料有缺项',READY_FOR_HUMAN_REVIEW:'待人工复核',NOT_SUBMITTED:'未提交',NOT_VERIFIED:'未核验',

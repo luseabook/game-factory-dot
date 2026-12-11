@@ -14,6 +14,9 @@ p{margin:6px 0}
 #instructions{color:var(--muted);font-size:.94rem}
 .machine{border:1px solid var(--line);border-radius:13px;background:var(--surface);padding:clamp(8px,3vw,16px);margin-top:16px}
 .machine-top{color:var(--muted);font-size:.8rem;font-variant-numeric:tabular-nums;min-height:27px}
+.sound-control{display:flex;align-items:center;gap:10px;margin:2px 0 7px;color:var(--muted);font-size:.76rem}
+.sound-control button{flex:0 0 auto;width:auto;padding:4px 10px;font-size:.76rem}
+.sound-control button[aria-pressed=true]{border-color:var(--accent)}
 canvas{display:block;width:100%;aspect-ratio:600/335;height:auto;border:1px solid var(--line);border-radius:8px}
 #round-description{min-height:26px;font-size:.88rem;margin:9px 0}
 button{width:100%;min-height:44px;padding:8px 5px;border:1px solid var(--line);border-radius:9px;color:var(--fg);background:var(--ink);font:inherit;font-weight:700;cursor:pointer;touch-action:manipulation}

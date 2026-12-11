@@ -6,6 +6,9 @@ import {compileBlueprint,blueprintExamples} from '../blueprint-engine/index.mjs'
 import * as art from '../commercial-art/index.mjs';
 import {pngCRC} from '../commercial-art/png.mjs';
 import * as assembly from './index.mjs';
+import * as production from '../commercial-production/index.mjs';
+import * as autoqa from '../commercial-autoqa/index.mjs';
+import { demoCandidates } from '../greenlight/index.mjs';
 import {canon,digest} from './compose.mjs';
 
 const who=(role,userId,tenantId='art-studio')=>({role,userId,tenantId});
@@ -29,7 +32,7 @@ function texture(i){
   }
   return Buffer.concat([imgHeader,chunk('IHDR',ih),chunk('IDAT',deflateSync(uncompressed)),chunk('IEND',Buffer.alloc(0))]);
 }
-export function fixture({family='route-choice',assets=['cover','course','hazard','panel','player','target']}={}){
+export function fixture({family='route-choice',assets=['cover','course','hazard','panel','player','target'],realProduction=false}={}){
   const db=new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys=ON');art.install(db);assembly.install(db);
   const blueprintKey=generateKeyPairSync('ed25519'),assemblyKey=generateKeyPairSync('ed25519');
@@ -37,21 +40,75 @@ export function fixture({family='route-choice',assets=['cover','course','hazard'
   const document=Buffer.from(canon({format:'game-factory-signed-h5-package-v1',manifest:base.manifest,
     signature:base.signature,files:Object.fromEntries(Object.entries(base.files).map(([k,v])=>[k,v.toString('base64')]))}));
   const envelope={base64:document.toString('base64'),sha256:digest(document)};
-  const p={id:'production-art-demo',tenantId:operator.tenantId,ownerEpoch:1,versionId:'template-v1',
+  let p={id:'production-art-demo',tenantId:operator.tenantId,ownerEpoch:1,versionId:'template-v1',
     rulesetId:base.manifest.rulesetId,buildSha256:base.manifest.buildSha256,qualityStatus:'PASS',qualityTotal:86,qualityId:'review-proof-1',approvalId:'approved-1',
     state:'APPROVED_SELF',decision:'SELF_USE',coderId:'project-coder'};
+  function proofFor(p,request={}){
+    const record={artifactId:'verified-blueprint',artifactBound:true,state:'SUCCEEDED',kind:'SAFE_BLUEPRINT_COMPILE',projectId:p.id,
+      tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,versionId:p.versionId,candidateId:p.candidateId,buildSha256:base.manifest.buildSha256,
+      sourceDigest:base.manifest.blueprintSha256,rulesetId:base.manifest.rulesetId,evidenceSha256:digest('fixture signed compiler'),
+      compilerId:'fixture-compiler',signatureKeyId:base.signature.keyId,completedBy:'project-coder',
+      automatedChecks:{schemaValidated:true,artifactSignatureVerified:true,deterministicReplay:true}};
+    return Object.entries(request).every(([k,v])=>k==='purpose'||record[k]===v)?record:null;
+  }
+  const score=()=>({kind:'SCORED',evidenceSha256:digest('fixture human scores'),reference:'fixture:evidence',
+    reason:'Synthetic independent reviewer facts for fixture only',
+    scores:{depth:24,juice:21,flow:18,visual:23},metrics:{idleWins:0,firstRewardSeconds:2,skillNetProgress:[8,9,8],randomNetProgress:[2,1,2]},
+    gates:Object.fromEntries(production.QUALITY_GATES.filter(k=>k!=='platform_compliance').map(k=>[k,{pass:true,evidenceSha256:digest(k)}]))});
+  const testSeeds=[271828,271829,271830];
+  if(realProduction){
+    production.install(db);autoqa.install(db);
+    const prod=(action,fields,who)=>{
+      const x=production.handle({db,actor:who,now:at,
+        fail:(code,msg,status)=>{throw Object.assign(Error(msg),{code,status});},
+        resolveBlueprintArtifact:request=>proofFor(p,request)},action,
+        {...(action==='production.intake'?{}:{projectId:p.id,versionId:p.versionId,revision:p.revision}),...fields});
+      p=x.project;
+      return x;
+    };
+    prod('production.intake',{batchId:'production-art-fixture',coderId:'project-coder',candidates:demoCandidates()},owner);
+    prod('production.register_blueprint',{artifactId:'verified-blueprint'},operator);
+    const ref=x=>digest('fixture '+x);
+    const scenarios=['direct','detour'].map((expected,i)=>({id:'scene-'+(i+1),seed:testSeeds[i],
+      initialSha256:ref('initial'+i),controlsSha256:ref('controls'+i),expected,
+      fixed:['direct','detour'].map(choice=>({choice,progress:choice===expected?4:1,evidenceSha256:ref('fixed'+i+choice)})),
+      adaptive:{choice:expected,progress:4,evidenceSha256:ref('adaptive'+i)}}));
+    prod('production.graybox',{proof:{artifactSha256:base.manifest.buildSha256,reference:'fixture:graybox',options:['direct','detour'],scenarios}},reviewer);
+    prod('production.lock_ledger',{ledger:{rulesetId:base.manifest.rulesetId,sourceDigest:base.manifest.blueprintSha256,
+      qualityScope:'INTERNAL_H5',mode:'ORIGINAL',objective:'Deliver parcels',unit:'cargo',coreLoop:'select route',
+      reference:'fixture:ledger',artifactSha256:ref('ledger'),seeds:testSeeds.map((seed,i)=>({seed,scenario:i===0?'scene-1':'scene-2',initialSha256:ref('seed'+i)}))}},reviewer);
+    prod('production.register_build',{artifactId:'verified-blueprint'},operator);
+    prod('production.quality',{buildSha256:p.buildSha256,rulesetId:p.rulesetId,assessment:score()},who('reviewer','initial-qa-reviewer'));
+    prod('production.decide',{buildSha256:p.buildSha256,qualityId:p.qualityId,rulesetId:p.rulesetId,decision:'SELF_USE',subjectId:'fixture-studio',reason:'Fixture baseline approval only'},owner);
+  }
   const query={projectId:p.id,versionId:p.versionId,buildSha256:p.buildSha256};
   const rules=new Map(),inputs=[];
   const adapter={
-    now:at,resolveProject:id=>id===p.id?p:null,blueprintVerificationKey:blueprintKey.publicKey,
+    now:at,resolveProject:id=>realProduction?production.lookupProject(db,id):id===p.id?p:null,blueprintVerificationKey:blueprintKey.publicKey,
     assemblySigningKey:assemblyKey.privateKey,assemblyVerificationKey:assemblyKey.publicKey,
-    resolveAssemblyBlueprint:x=>x.artifactId==='verified-blueprint'&&x.projectId===p.id&&x.versionId===p.versionId&&x.buildSha256===p.buildSha256?envelope:null,
+    resolveAssemblyBlueprint:x=>{
+      const active=adapter.resolveProject(x.projectId);
+      return x.artifactId==='verified-blueprint'&&x.versionId===active?.versionId&&x.buildSha256===active?.buildSha256?envelope:null;
+    },
+    resolveAssemblyBlueprintSource:x=>{
+      const active=adapter.resolveProject(x.projectId),artifact=active?proofFor(active,x):null;
+      return artifact?{artifact,blueprint:blueprintExamples[family]}:null;
+    },
+    resolveAutoQaReport:id=>autoqa.lookupReport(db,id),
     verifyArtRights:x=>rules.get(x.rightsRef)??null,
   };
   const ctx=(actor=owner)=>({db,actor,fail:(code,message,status)=>{throw Object.assign(new Error(message),{code,status});},...adapter});
   function invoke(pkg,actor,name,extra={}){
     db.exec('BEGIN IMMEDIATE');
-    try{const result=pkg.handle(ctx(actor),name,{...query,...extra});db.exec('COMMIT');return result;}
+    try{
+      const context=ctx(actor);
+      context.pinAssemblyPromotion=reference=>assembly.pinAssemblyPromotion(context,reference);
+      context.resolveAutoQaInput=bind=>{
+        const pinned=assembly.resolvePromotedAssembly(context,bind),ledger=production.lookupAutoQaLedger(db,bind.projectId);
+        return pinned&&ledger?{blueprint:pinned.blueprint,sourceDigest:pinned.sourceDigest,seeds:ledger.seeds}:null;
+      };
+      const result=pkg.handle(context,name,{...query,...extra});db.exec('COMMIT');return result;
+    }
     catch(err){db.exec('ROLLBACK');throw err;}
   }
   const placements=[];
@@ -74,5 +131,7 @@ export function fixture({family='route-choice',assets=['cover','course','hazard'
   const artResult=invoke(art,owner,'art.manifest',{assetIds:placements.map(x=>x.assetId)}).manifest;
   const build={blueprintArtifactId:'verified-blueprint',artManifestSha256:artResult.manifestSha256,placements};
   const run=(actor,action,extra={})=>invoke(assembly,actor,'assembly.'+action,extra);
-  return {db,base,envelope,p,ctx,query,artResult,build,run,inputs,rules,adapter};
+  return {db,base,envelope,p,ctx,query,artResult,build,run,inputs,rules,adapter,score,testSeeds,
+    production:(actor,action,extra)=>invoke(production,actor,'production.'+action,extra),
+    autoQa:(actor,action,extra)=>invoke(autoqa,actor,'autoqa.'+action,extra)};
 }

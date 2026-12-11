@@ -15,8 +15,12 @@ export function providerVerifier(provider) {
   };
 }
 function record(map,key) { return typeof key==='string'&&map&&Object.hasOwn(map,key)?map[key]:null; }
-export function marketContext(config,tools){
-  const v=providerVerifier(config?.provider), enabled=config?.marketEnabled===true&&!!v;
+export function marketContext(config,tools,{externalProvider=false,externalReady=false}={}){
+  const legacy=externalProvider?null:providerVerifier(config?.provider);
+  const enabled=config?.marketEnabled===true&&(externalProvider?externalReady:!!legacy);
+  // Dedicated payment providers may update this ledger only through their
+  // authenticated raw callback. A legacy test secret cannot bypass the bridge.
+  const v=externalProvider?()=>null:legacy;
   return {
     enabled, providerId:config?.provider?.id,
     listingEvidence(b,actor,db){

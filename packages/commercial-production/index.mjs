@@ -92,6 +92,8 @@ function readProject(row, effectiveVersion) {
     ownerEpoch: row.owner_epoch, revision: row.revision, state: row.state, versionId: v.id,
     buildSha256: v.build?.buildSha256 ?? null, rulesetId: v.ledger?.rulesetId ?? null,
     artifactId: v.build?.artifactId ?? null,
+    ...(v.assembly ? {promotedAssembly:v.assembly} : {}),
+    ...(v.repair ? {repairProposalId:v.repair.proposalId} : {}),
     qualityStatus: v.quality?.verdict ?? null, qualityTotal: v.quality?.assessment.total ?? null,
     qualityScope: v.ledger?.qualityScope ?? (v.ledger ? "COMMERCIAL_REVIEW" : null),
     qualityId: v.quality?.id ?? null, decision: v.decision?.decision ?? null,
@@ -113,7 +115,9 @@ export function lookupAutoQaLedger(db,projectId) {
   if(!version.build?.artifactId||!version.ledger?.sourceDigest)return null;
   return {tenantId:row.tenant_id,ownerEpoch:row.owner_epoch,projectId:row.id,versionId:row.version_id,
     artifactId:version.build.artifactId,buildSha256:version.build.buildSha256,rulesetId:version.ledger.rulesetId,
-    sourceDigest:version.ledger.sourceDigest,seeds:version.ledger.seeds.map(({seed})=>seed)};
+    sourceDigest:version.ledger.sourceDigest,seeds:version.ledger.seeds.map(({seed})=>seed),
+    ...(version.assembly?{promotedAssembly:version.assembly}:{}),
+    ...(version.repair?{repairProposalId:version.repair.proposalId}:{})};
 }
 
 function newPayload(reworkCause = null, changeNote = null) {
@@ -206,8 +210,8 @@ function readBlueprint(ctx,v,row,version,artifactId) {
 }
 function readAutoQa(ctx,row,version,v,b) {
   if (b.autoQaRunId===undefined) {
-    if (ctx.requireAutoQaEvidence===true && v.blueprint && b.assessment?.kind==="SCORED") {
-      ctx.fail("PRODUCTION_AUTOQA_REQUIRED","该蓝图完整终评需要同包 Chromium 采证",409);
+    if ((v.assembly || v.repair || ctx.requireAutoQaEvidence===true && v.blueprint) && b.assessment?.kind==="SCORED") {
+      ctx.fail("PRODUCTION_AUTOQA_REQUIRED","该构建的完整终评需要本版本的同包 Chromium 采证",409);
     }
     return null;
   }
@@ -226,6 +230,18 @@ function readAutoQa(ctx,row,version,v,b) {
       !Array.isArray(qa.metrics.firstRewardMs)||qa.metrics.firstRewardMs.length!==3||
       qa.metrics.firstRewardMs.some(t=>!Number.isSafeInteger(t)||t<0))) {
     ctx.fail("PRODUCTION_AUTOQA_INCOMPLETE","采证故障或没有实际首奖时不能填完整终评；先重采或记录可复核失败",409);
+  }
+  if(scored&&(v.assembly||v.repair)){
+    const a=qa.audio;
+    const ids=["reference","reward","nonreward","idle","muted"];
+    const hasClips=Array.isArray(qa.audioHashes)&&qa.audioHashes.length===ids.length&&
+      ids.every(id=>qa.audioHashes.some(x=>x.path==="audio-"+id+".s16le"&&isHash(x.sha256)&&Number.isSafeInteger(x.bytes)&&x.bytes>0));
+    const noFixture=a?.status==="REWORK_RECOMMENDED"&&qa.status==="REWORK_RECOMMENDED"&&
+      Array.isArray(a.failureCodes)&&a.failureCodes.includes("AUDIO_FIXTURE_MISSING");
+    if(a?.scope!=="RENDERED_DIGITAL_LOOPBACK_ONLY"||
+      (a.status==="PASS"?!hasClips:a.status!=="REWORK_RECOMMENDED"||qa.status!=="REWORK_RECOMMENDED"||(!hasClips&&!noFixture))){
+      ctx.fail("PRODUCTION_AUTOQA_AUDIO_REQUIRED","组装晋级和自动修复的终评需要同包的数字音频因果采证",409);
+    }
   }
   return qa;
 }
@@ -314,7 +330,7 @@ export function handle(ctx, action, b = {}) {
   if (action === "production.get") return inspect(ctx,owned(ctx,b.projectId));
   if (action === "production.intake") return intake(ctx,b);
   const actions = ["production.register_blueprint","production.graybox","production.lock_ledger","production.register_build",
-    "production.quality","production.decide","production.start_rework"];
+    "production.quality","production.decide","production.start_rework","production.promote_assembly"];
   if (!actions.includes(action)) ctx.fail("PRODUCTION_UNKNOWN_ACTION","未知产线操作",404);
   const previous = loadWrite(ctx,b), {row,version,when} = previous;
   const v = JSON.parse(version.payload);
@@ -328,6 +344,9 @@ export function handle(ctx, action, b = {}) {
     if (v.blueprint) ctx.fail("PRODUCTION_BLUEPRINT_LOCKED","版本已绑定蓝图，不能替换",409);
     const verified=resolveBlueprint(ctx,row,version,b.artifactId,"GRAYBOX");
     const blueprint=readBlueprint(ctx,verified,row,version,b.artifactId);
+    if(v.repair&&v.repair.proposedSourceDigest!==blueprint.sourceDigest){
+      ctx.fail("PRODUCTION_REPAIR_SOURCE_MISMATCH","此整改必须编译已批准的修复规范",409);
+    }
     const id=record("BLUEPRINT_ARTIFACT",blueprint.evidenceSha256,blueprint);
     let automatedEvidenceId=null, automatedProof=null;
     // A compiler may supply separate, genuinely measured comparison evidence;
@@ -378,6 +397,14 @@ export function handle(ctx, action, b = {}) {
     ready(ctx,row,"LEDGER_PENDING");
     independent(ctx,row.coder_id);
     const ledger = readLedger(b.ledger,ctx.fail);
+    if(v.repair){
+      // Initial-state hashes legitimately change under the authorized repair.
+      // The preregistered experiment seeds and their scenario labels must not.
+      const seeds=ledger.seeds.map(({seed,scenario})=>({seed,scenario})).sort((a,b)=>a.seed-b.seed);
+      if(canonical(seeds)!==canonical(v.repair.pinnedSeeds)){
+        ctx.fail("PRODUCTION_REPAIR_SEEDS_CHANGED","同一修复实验不得替换原三个种子或局势标签",409);
+      }
+    }
     if (v.blueprint ? ledger.sourceDigest!==v.blueprint.sourceDigest ||
         ledger.rulesetId!==v.blueprint.rulesetId : ledger.sourceDigest!==null) {
       ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","蓝图账本必须锁定本版本已绑定的源规范摘要与规则",409);
@@ -434,7 +461,8 @@ export function handle(ctx, action, b = {}) {
   if (action === "production.quality") {
     role(ctx,"reviewer");
     ready(ctx,row,"QUALITY_PENDING");
-    independent(ctx,row.coder_id,v.graybox.by,v.ledger.by,v.build.by,v.build.completedBy,v.blueprint?.recordedBy);
+    independent(ctx,row.coder_id,v.graybox?.by,v.ledger.by,v.build.by,v.build.completedBy,v.blueprint?.recordedBy,
+      v.assembly?.promotedBy,v.assembly?.assembledBy);
     if (b.buildSha256!==v.build.buildSha256 || b.rulesetId!==v.ledger.rulesetId) {
       ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","签发对象不是同一版本构建和规则",409);
     }
@@ -492,6 +520,56 @@ export function handle(ctx, action, b = {}) {
     record("HUMAN_DECISION",v.decision.id,v.decision);
     return advance(states[b.decision],{approvalId:v.decision.id,decision:b.decision});
   }
+  if (action === "production.promote_assembly") {
+    role(ctx,"owner");
+    ready(ctx,row,"APPROVED_SELF","APPROVED_LISTING");
+    if(v.assembly)ctx.fail("PRODUCTION_ASSEMBLY_CYCLE","已晋级的组装制品不能作为另一组装晋级的原包",409);
+    validation(ctx,isId(b.assemblyId)&&isHash(b.buildSha256)&&isText(b.changeNote),"需指定组装编号、新包摘要和变更说明");
+    const ledger=v.ledger;
+    if(!v.blueprint||v.quality?.verdict!=="PASS"||!v.decision?.id||!v.build?.artifactId||
+        !isHash(ledger?.sourceDigest)||ledger.seeds.length!==3||b.buildSha256===v.build.buildSha256||
+        typeof ctx.pinAssemblyPromotion!=="function"){
+      ctx.fail("PRODUCTION_ASSEMBLY_UNVERIFIED","只有当前已核验并获批准的蓝图原包可以晋级",409);
+    }
+    const nextVersion={
+      id:randomUUID(),project_id:row.id,tenant_id:row.tenant_id,version_number:version.version_number+1,
+      parent_id:version.id,completed_reworks:version.completed_reworks,created_at:when,
+    };
+    const request={tenantId:row.tenant_id,ownerEpoch:row.owner_epoch,projectId:row.id,
+      baseVersionId:version.id,baseBuildSha256:v.build.buildSha256,targetVersionId:nextVersion.id,
+      assemblyId:b.assemblyId,buildSha256:b.buildSha256,rulesetId:ledger.rulesetId,sourceDigest:ledger.sourceDigest};
+    const promoted=ctx.pinAssemblyPromotion(request);
+    if(!isObject(promoted)||!
+      Object.keys(request).every(k=>k==="targetVersionId"?promoted.versionId===request[k]:promoted[k]===request[k])||
+      !isId(promoted.artifactId)||promoted.artifactId===v.build.artifactId||
+      !isHash(promoted.promotionSha256)||!isHash(promoted.packageSha256)||!isHash(promoted.artManifestSha256)||
+      promoted.approvalInherited!==false||promoted.provenance?.promotedBy!==ctx.actor.userId||
+      !isId(promoted.provenance.assembledBy)){
+      ctx.fail("PRODUCTION_ASSEMBLY_UNVERIFIED","无法核对晋级后的版本、组装摘要和签名授权",409);
+    }
+    const nextPayload=newPayload(null,b.changeNote.trim());
+    nextPayload.assembly={
+      id:promoted.assemblyId,artifactId:promoted.artifactId,baseVersionId:request.baseVersionId,
+      baseBuildSha256:request.baseBuildSha256,artManifestSha256:promoted.artManifestSha256,
+      packageSha256:promoted.packageSha256,promotionSha256:promoted.promotionSha256,
+      promotedBy:ctx.actor.userId,assembledBy:promoted.provenance.assembledBy,approvalInherited:false,
+    };
+    insertVersion(ctx.db,nextVersion,nextPayload);
+    const {id:parentLedgerId,by:ledgerReviewer,...design}=ledger;
+    // Carry the experiment design only, not an old test result, verdict, or human decision.
+    // Fresh browser capture and a fresh independent reviewer are required on the derived bytes.
+    const spec={...design,parentLedgerId,sourceVersionId:version.id,scope:"REUSED_DESIGN_NOT_INHERITED_APPROVAL"};
+    const specId=addEvidence(ctx,row,nextVersion,"PROMOTED_DESIGN",digest(spec),spec,when);
+    nextPayload.ledger={...spec,id:specId,by:ledgerReviewer};
+    const evidence={...nextPayload.assembly,buildSha256:promoted.buildSha256,rulesetId:promoted.rulesetId,
+      evidenceSha256:promoted.promotionSha256,kind:"SIGNED_ASSEMBLED_BUILD",completedBy:promoted.provenance.assembledBy};
+    const buildId=addEvidence(ctx,row,nextVersion,"BUILD",promoted.buildSha256,evidence,when);
+    nextPayload.build={...evidence,id:buildId,by:ctx.actor.userId};
+    return write(ctx,previous,nextVersion,nextPayload,"QUALITY_PENDING",action,{
+      parentVersionId:version.id,artifactId:promoted.artifactId,buildSha256:promoted.buildSha256,
+      promotionSha256:promoted.promotionSha256,reviewRequired:true,approvalInherited:false,
+    });
+  }
   if (action === "production.start_rework") {
     role(ctx,"owner","operator");
     ready(ctx,row,"REWORK_REQUIRED","REWORK_QUEUED");
@@ -502,6 +580,20 @@ export function handle(ctx, action, b = {}) {
       parent_id:version.id,completed_reworks:isQuality?version.completed_reworks:0,created_at:when,
     };
     const nextPayload=newPayload(isQuality?"QUALITY":"HUMAN",b.changeNote.trim());
+    if(b.repairProposalId!==undefined){
+      validation(ctx,isId(b.repairProposalId),"需要服务端批准的修复提案编号");
+      const reference={proposalId:b.repairProposalId,projectId:row.id,versionId:version.id,buildSha256:v.build?.buildSha256,
+        rulesetId:v.ledger?.rulesetId,sourceDigest:v.ledger?.sourceDigest,autoQaRunId:v.quality?.autoQa?.runId,
+        tenantId:row.tenant_id,ownerEpoch:row.owner_epoch};
+      const trusted=isQuality&&isHash(reference.sourceDigest)&&isId(reference.autoQaRunId)&&
+        typeof ctx.resolveTrustedRepair==="function"?ctx.resolveTrustedRepair(reference):null;
+      if(!isObject(trusted)||!Object.keys(reference).every(k=>trusted[k]===reference[k])||
+        !isHash(trusted.proposedSourceDigest)||trusted.proposedSourceDigest===reference.sourceDigest){
+        ctx.fail("PRODUCTION_REPAIR_UNVERIFIED","缺相同失败版本、原始采证与获权修复的绑定",409);
+      }
+      nextPayload.repair={...reference,proposedSourceDigest:trusted.proposedSourceDigest,
+        pinnedSeeds:v.ledger.seeds.map(({seed,scenario})=>({seed,scenario})).sort((a,b)=>a.seed-b.seed)};
+    }
     insertVersion(ctx.db,nextVersion,nextPayload);
     return write(ctx,previous,nextVersion,nextPayload,first,action,{fromVersionId:version.id,cause:nextPayload.reworkCause});
   }

@@ -1,8 +1,11 @@
 import {randomUUID} from 'node:crypto';
-import {resolveArtFiles} from '../commercial-art/index.mjs';
+import {resolveArtFiles,resolveArtManifest} from '../commercial-art/index.mjs';
+import {validateBlueprint} from '../blueprint-engine/index.mjs';
+import {PROMOTION_FORMAT,PROMOTED_PACKAGE_FORMAT,decodePromotedAssemblyArtifact,sealPromotion,unpackSignedAssembly,verifyPromotion} from './promotion.mjs';
 import {ZIP_NAME,canon,digest,hex,key,unwrapBlueprint,compose,signManifest,verifyAssemblyArtifact,packageZip} from './compose.mjs';
 
 export {verifyAssemblyArtifact, ZIP_NAME} from './compose.mjs';
+export {decodePromotedAssemblyArtifact,PROMOTED_PACKAGE_FORMAT} from './promotion.mjs';
 const readers=new Set(['owner','operator','reviewer','auditor']);
 const builders=new Set(['owner','operator']);
 const parse=row=>row?JSON.parse(row.body):null;
@@ -26,6 +29,16 @@ export function install(db){
       body TEXT NOT NULL, package_bytes BLOB NOT NULL,
       UNIQUE(tenant_id,project_id,owner_epoch,version_id,base_sha)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS gf_art_assembly_promotions (
+      artifact_id TEXT PRIMARY KEY, assembly_id TEXT NOT NULL UNIQUE REFERENCES gf_art_assemblies(id),
+      tenant_id TEXT NOT NULL, owner_epoch INTEGER NOT NULL, project_id TEXT NOT NULL, target_version_id TEXT NOT NULL UNIQUE,
+      reverse_source_version_id TEXT NOT NULL, build_sha TEXT NOT NULL, body TEXT NOT NULL,
+      CHECK(target_version_id<>reverse_source_version_id)
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS gf_art_assembly_promotions_no_update BEFORE UPDATE ON gf_art_assembly_promotions
+      BEGIN SELECT RAISE(ABORT,'assembly promotion is immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS gf_art_assembly_promotions_no_delete BEFORE DELETE ON gf_art_assembly_promotions
+      BEGIN SELECT RAISE(ABORT,'assembly promotion is immutable'); END;
     CREATE TABLE IF NOT EXISTS gf_art_assembly_events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, assembly_id TEXT NOT NULL REFERENCES gf_art_assemblies(id),
       type TEXT NOT NULL, actor_id TEXT NOT NULL, tenant_id TEXT NOT NULL, at_ms INTEGER NOT NULL
@@ -112,6 +125,118 @@ export function resolveAssembly(ctx,query){
   }catch{return null;}
 }
 
+
+/** Pin verified bytes while the parent is still current. The caller must move
+ * the production pointer in this same transaction or roll the pin back. */
+export function pinAssemblyPromotion(ctx,input){
+  const {actor,db,now,fail}=ctx;
+  const stop=(code,message,status=409)=>fail(code,message,status);
+  if(actor.role!=='owner'||actor.tenantId!==input?.tenantId)stop('ASSEMBLY_PROMOTION_FORBIDDEN','只有项目负责人可发起美术组装晋级。',403);
+  if(!input||![input.projectId,input.baseVersionId,input.targetVersionId,input.assemblyId,input.rulesetId].every(key)||
+      ![input.baseBuildSha256,input.buildSha256,input.sourceDigest].every(hex)||
+      input.baseVersionId===input.targetVersionId||input.baseBuildSha256===input.buildSha256)
+    stop('ASSEMBLY_PROMOTION_BAD_INPUT','组装晋级必须产生新的版本和不同的包体。',422);
+  const p=project(ctx,input.projectId);
+  if(!stageReady(p)||p.promotedAssembly||p.versionId!==input.baseVersionId||p.buildSha256!==input.baseBuildSha256||
+      p.ownerEpoch!==input.ownerEpoch||p.rulesetId!==input.rulesetId)
+    stop('ASSEMBLY_PROMOTION_BASE_MISMATCH','组装的原生产版本已变化，或试图用已组装件再组装。');
+  const live=resolveAssembly(ctx,{projectId:p.id,versionId:p.versionId,baseBuildSha256:p.buildSha256,
+      buildSha256:input.buildSha256,assemblyId:input.assemblyId});
+  if(!live)stop('ASSEMBLY_PROMOTION_UNVERIFIED','组装素材权利、原始制品或签名不可核验。');
+  if(db.prepare('SELECT 1 FROM gf_art_assembly_promotions WHERE assembly_id=? OR target_version_id=?').get(live.assembly.id,input.targetVersionId))
+    stop('ASSEMBLY_ALREADY_PROMOTED','此组装件已占用唯一晋级绑定。');
+  let source,blueprint;
+  const a=live.assembly,art=resolveArtManifest(ctx,{projectId:p.id,versionId:p.versionId,buildSha256:p.buildSha256});
+  if(!art||art.manifestSha256!==a.artManifestSha256)stop('ASSEMBLY_PROMOTION_UNVERIFIED','当前许可清单已失效。');
+  try {
+    source=ctx.resolveAssemblyBlueprintSource?.({
+      artifactId:a.blueprintArtifactId,projectId:p.id,tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,
+      versionId:p.versionId,buildSha256:p.buildSha256,rulesetId:p.rulesetId,
+    });
+    blueprint=validateBlueprint(source?.blueprint);
+  }catch{}
+  const evidence=source?.artifact;
+  if(!blueprint||!evidence?.artifactBound||evidence.artifactId!==a.blueprintArtifactId||
+      evidence.tenantId!==p.tenantId||evidence.projectId!==p.id||evidence.ownerEpoch!==p.ownerEpoch||
+      evidence.versionId!==p.versionId||evidence.rulesetId!==p.rulesetId||evidence.buildSha256!==p.buildSha256||
+      evidence.sourceDigest!==input.sourceDigest||digest(canon(blueprint))!==input.sourceDigest)
+    stop('ASSEMBLY_PROMOTION_BLUEPRINT_UNVERIFIED','组装源蓝图及规则未绑定到已核验的原始制品。');
+  const original=Object.fromEntries(['id','tenantId','ownerEpoch','versionId','buildSha256','rulesetId','qualityId','approvalId',
+    'qualityStatus','qualityTotal','decision','state'].map(k=>[k,p[k]]));
+  const record={
+    format:PROMOTION_FORMAT,scope:'FRESH_TARGET_VERSION_REVIEW_REQUIRED',approvalInherited:false,
+    tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,projectId:p.id,versionId:input.targetVersionId,
+    artifactId:randomUUID(),buildSha256:a.buildSha256,rulesetId:p.rulesetId,sourceDigest:input.sourceDigest,
+    baseVersionId:p.versionId,baseBuildSha256:p.buildSha256,assemblyId:a.id,artManifestSha256:a.artManifestSha256,
+    assemblyManifestSha256:digest(canon(a.manifest)),packageSha256:a.packageSha256,
+    authority:original.approvalId,original,
+    provenance:{assembledBy:a.createdBy,promotedBy:actor.userId,promotedAt:now,blueprintArtifactId:a.blueprintArtifactId},
+  };
+  let warrant;
+  try{warrant=sealPromotion(record,ctx.assemblySigningKey);}catch{stop('ASSEMBLY_PROMOTION_SIGNING_REQUIRED','需要可信美术组装晋级签名。');}
+  if(!verifyPromotion(warrant,{verificationKey:ctx.assemblyVerificationKey,binding:record,sourceDigest:input.sourceDigest}))
+    stop('ASSEMBLY_PROMOTION_SIGNING_REQUIRED','晋级签名不可核验。');
+  db.prepare('INSERT INTO gf_art_assembly_promotions VALUES(?,?,?,?,?,?,?,?,?)').run(record.artifactId,record.assemblyId,record.tenantId,
+    record.ownerEpoch,record.projectId,record.versionId,record.baseVersionId,record.buildSha256,JSON.stringify({warrant,blueprint}));
+  event(ctx,a.id,'ASSEMBLY_PROMOTION_PINNED');
+  return {...record,promotionSha256:digest(canon(warrant))};
+}
+
+/** Current child only. Source build history is never exposed as current or
+ * authorized again; its sealed authority fields are used only to revalidate
+ * the original PNG rights under the same tenant and ownership epoch. */
+export function resolvePromotedAssembly(ctx,query){
+  try {
+    if(!query||!readers.has(ctx.actor?.role)&&ctx.actor?.role!=='worker'||!key(query.projectId)||!key(query.versionId))return null;
+    const p=ctx.resolveProject?.(query.projectId);
+    if(!p||p.id!==query.projectId||p.tenantId!==ctx.actor.tenantId||p.versionId!==query.versionId||!p.promotedAssembly||
+        !key(p.artifactId)||!hex(p.buildSha256)||
+        (query.artifactId!==undefined&&query.artifactId!==p.artifactId)||
+        (query.buildSha256!==undefined&&query.buildSha256!==p.buildSha256)||
+        (query.rulesetId!==undefined&&query.rulesetId!==p.rulesetId))return null;
+    const row=ctx.db.prepare('SELECT * FROM gf_art_assembly_promotions WHERE artifact_id=? AND target_version_id=? AND tenant_id=? AND project_id=? AND owner_epoch=?')
+      .get(p.artifactId,p.versionId,p.tenantId,p.id,p.ownerEpoch);
+    if(!row)return null;
+    const {warrant,blueprint}=JSON.parse(row.body),w=warrant.manifest, sourceDigest=digest(canon(validateBlueprint(blueprint)));
+    const binding={tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,projectId:p.id,versionId:p.versionId,
+      artifactId:p.artifactId,buildSha256:p.buildSha256,rulesetId:p.rulesetId};
+    if(!verifyPromotion(warrant,{verificationKey:ctx.assemblyVerificationKey,binding,sourceDigest})||
+      p.promotedAssembly.promotionSha256!==digest(canon(warrant))||row.build_sha!==w.buildSha256||row.assembly_id!==w.assemblyId||
+      row.reverse_source_version_id!==w.baseVersionId||!stageReady(w.original)||w.original.id!==p.id||
+      w.original.tenantId!==p.tenantId||w.original.ownerEpoch!==p.ownerEpoch||w.original.versionId!==w.baseVersionId||
+      w.original.buildSha256!==w.baseBuildSha256||w.original.approvalId!==w.authority)return null;
+    const archived=ctx.db.prepare('SELECT * FROM gf_art_assemblies WHERE id=? AND tenant_id=? AND project_id=? AND owner_epoch=? AND version_id=? AND base_sha=?')
+      .get(w.assemblyId,p.tenantId,p.id,p.ownerEpoch,w.baseVersionId,w.baseBuildSha256);
+    const a=parse(archived);
+    if(!a||a.artManifestSha256!==w.artManifestSha256||a.buildSha256!==w.buildSha256||
+      digest(canon(a.manifest))!==w.assemblyManifestSha256||archived.package_sha!==w.packageSha256)return null;
+    const art=resolveArtManifest({...ctx,resolveProject:id=>id===w.original.id?w.original:null},
+      {projectId:p.id,versionId:w.baseVersionId,buildSha256:w.baseBuildSha256});
+    if(!art||art.manifestSha256!==w.artManifestSha256)return null;
+    const zip=Buffer.from(archived.package_bytes);
+    if(digest(zip)!==w.packageSha256)return null;
+    const files=unpackSignedAssembly(zip,a.manifest,a.signature);
+    if(!files||!verifyAssemblyArtifact({...a,files},{verificationKey:ctx.assemblyVerificationKey}))return null;
+    return {assembly:a,promotion:w, promotionSha256:digest(canon(warrant)),warrant,blueprint,sourceDigest,files,zip};
+  }catch{return null;}
+}
+
+export function getPromotedAssemblyPackage(ctx,input){
+  const r=resolvePromotedAssembly(ctx,input);
+  if(!r)return null;
+  const bytes=Buffer.from(canon({format:PROMOTED_PACKAGE_FORMAT,manifest:r.assembly.manifest,signature:r.assembly.signature,
+    promotion:r.warrant,files:Object.fromEntries(Object.entries(r.files).map(([k,v])=>[k,v.toString('base64')]))}));
+  return {filename:'promoted-art-h5.json',sha256:digest(bytes),base64:bytes.toString('base64')};
+}
+
+export function verifyPromotedDeliverable(ctx,{project,kind,filename,sha256,bytes}={}){
+  if(!stageReady(project)||!project.promotedAssembly||kind!=='PLAYABLE_PACKAGE'||filename!==ZIP_NAME||
+      !Buffer.isBuffer(bytes)||!hex(sha256))return false;
+  const r=resolvePromotedAssembly(ctx,{projectId:project.id,versionId:project.versionId,artifactId:project.artifactId,
+    buildSha256:project.buildSha256,rulesetId:project.rulesetId});
+  return !!r&&r.promotion.packageSha256===sha256&&digest(bytes)===sha256&&r.zip.equals(bytes);
+}
+
 export function handle(ctx,action,body={}){
   const {db,actor,now,fail}=ctx;
   const need=(condition,code,message,status=409)=>{if(!condition)fail(code,message,status);};
@@ -120,6 +245,18 @@ export function handle(ctx,action,body={}){
     Number.isSafeInteger(now)&&now>=0,'BAD_INPUT','请指定当前项目、版本和已批准的原构建摘要。',422);
   const p=project(ctx,body.projectId);
   need(p,'NOT_FOUND','找不到所属工作室的项目。',404);
+  if(action==='assembly.get_promoted'){
+    const r=resolvePromotedAssembly(ctx,{projectId:body.projectId,versionId:body.versionId,buildSha256:body.buildSha256});
+    need(r,'ASSEMBLY_PROMOTION_UNAVAILABLE','新版本组装件不存在、素材权利不可核实或签名失效。',404);
+    const output={promotion:r.promotion,promotionSha256:r.promotionSha256,manifest:r.assembly.manifest};
+    if(body.download!==true)return output;
+    const record={...r.assembly,versionId:p.versionId,buildSha256:p.buildSha256,promotionSha256:r.promotionSha256};
+    need(stageReady(p)&&actor.role==='owner'&&typeof ctx.authorizeAssemblyDownload==='function'&&
+      ctx.authorizeAssemblyDownload(record,actor,db)===true,'ASSEMBLY_DOWNLOAD_FORBIDDEN','只有新版本独立批准后才可申请该 ZIP 导出。',403);
+    event(ctx,r.assembly.id,'PROMOTED_PLAYABLE_PACKAGE_EXPORTED');
+    return {...output,package:{filename:ZIP_NAME,sha256:r.promotion.packageSha256,base64:r.zip.toString('base64')}};
+  }
+
   need(stageReady(p)&&p.versionId===body.versionId&&p.buildSha256===body.buildSha256,
     'ASSEMBLY_BUILD_BINDING_MISMATCH','组装请求必须对应目前已批准的版本和原构建。');
   const b=fields(p);

@@ -18,6 +18,27 @@ const parseSeed=value=>typeof value==='string'&&/^\d{1,10}$/.test(value)&&Number
 const bootSeed=new URLSearchParams(location.search).get('seed');
 let currentSeed=parseSeed(bootSeed)??gameBlueprint.seed;
 let state=initial(gameBlueprint,currentSeed), started=false;
+const soundToggle=node('sound-toggle'),soundStatus=node('sound-state');
+let soundEnabled=true;
+const audio=createBlueprintAudio(gameBlueprint.family,{AudioContextClass:window.AudioContext??window.webkitAudioContext,
+  onState:writeSoundStatus});
+function writeSoundStatus(next) {
+  const statusText={muted:'已静音。仍可通过文字和画面了解结果。',
+    unavailable:'此浏览器无法播放音效。',running:'音效已开启。', 'gesture-required':'开始后播放音效，可随时静音。'};
+  soundToggle.setAttribute('aria-pressed',String(soundEnabled&&next!=='unavailable'));
+  soundToggle.textContent=soundEnabled&&next!=='unavailable'?'音效开启':'音效关闭';
+  soundToggle.disabled=next==='unavailable';
+  if(soundStatus.dataset.state!==next||soundStatus.textContent!==statusText[next]){
+    soundStatus.dataset.state=next;soundStatus.textContent=statusText[next];
+  }
+}
+soundToggle.addEventListener('click',event=>{
+  if(!event.isTrusted)return;
+  soundEnabled=!soundEnabled;audio.setSound(soundEnabled);
+  if(soundEnabled)void audio.applyGesture();
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)audio.quiet();});
+writeSoundStatus(audio.state());
 
 function box(x,y,w,h,color) {
   paint.fillStyle=color; paint.fillRect(x,y,w,h);
@@ -156,22 +177,28 @@ function render() {
     delete result.dataset.won; delete result.dataset.score; delete result.dataset.turn;
   }
 }
-function choose(action) {
+function choose(action,userGesture=false) {
   if (!started||state.completed||!legalBlueprintActions(gameBlueprint,state).includes(action)) return;
+  const previous=state;
   state=applyInput(gameBlueprint,state,action); render();
+  const cue=blueprintCueForOutcome(previous,state);
+  if(userGesture&&cue)void audio.applyGesture(cue);
   if (state.completed) start.focus({preventScroll:true});
 }
 for (const action of gameActions) {
   const button=document.createElement('button');
   button.type='button';button.dataset.action=action;button.textContent=labels[action];button.dataset.testid='action-'+action;
   if(memoryColors[action])button.dataset.color=action;
-  button.addEventListener('click',()=>choose(action)); controls.append(button);
+  button.addEventListener('click',event=>choose(action,event.isTrusted)); controls.append(button);
 }
 function restart(play) {
   state=initial(gameBlueprint,currentSeed);started=play;render();
   (play?controls.querySelector('button:not([hidden])'):start)?.focus({preventScroll:true});
 }
-start.addEventListener('click',()=>restart(true));
+start.addEventListener('click',event=>{
+  restart(true);
+  if(event.isTrusted)void audio.applyGesture('interaction');
+});
 document.addEventListener('keydown',e=>{
   if (e.altKey||e.ctrlKey||e.metaKey||e.repeat||!started||state.completed) return;
   if(e.target?.tagName==='INPUT')return;
@@ -179,7 +206,7 @@ document.addEventListener('keydown',e=>{
     crateGame?{ArrowLeft:'left',ArrowRight:'right',ArrowUp:'up',ArrowDown:'down'}:
     memoryGame?{'1':'amber','2':'jade','3':'azure','4':'violet'}:
     {ArrowLeft:'direct',ArrowRight:'detour','1':'direct','2':'detour'};
-  if (map[e.key]) {e.preventDefault();choose(map[e.key]);}
+  if (map[e.key]) {e.preventDefault();choose(map[e.key],e.isTrusted);}
 });
 document.title=gameBlueprint.title+' · Game Factory';
 node('game-title').textContent=gameBlueprint.title;

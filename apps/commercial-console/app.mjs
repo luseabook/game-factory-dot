@@ -1,3 +1,4 @@
+import { createBuyerPlayer } from './buyer-player.mjs';
 import { panes, labels, enableFor } from './commands.mjs';
 import { CommercialError, makeCommercialApi, decodeForm, keepCommand, canonical, makeKey, isToken, isRecord, safeText, digestBytes } from './client.mjs';
 import { escape, extractRecords, summarizeArgument } from './presentation.mjs';
@@ -21,6 +22,8 @@ const roles={owner:'工作区负责人',operator:'制作运营',admin:'管理员
 const stageLabels={INTERNAL_H5:'内部 H5',INTERNAL:'内部试点',SANDBOX:'演练环境',COMMERCIAL_SANDBOX:'商业演练环境',COMMERCIAL_STAGING:'商业预生产',PILOT:'受控试点',PRODUCTION:'生产环境'};
 const streamPlayer=createStreamPlayer({api,getToken:()=>token,onUnauthorized:()=>{cleanup();feedback('私有试玩访问已失效，请重新验证身份。','error');},
   els:{root:$('stream-player'),state:$('stream-state'),image:$('stream-image'),empty:$('stream-empty'),scenario:$('stream-scenario'),build:$('stream-build'),result:$('stream-result'),direct:$('stream-direct'),bank:$('stream-bank'),reset:$('stream-reset'),close:$('stream-close')}});
+const buyerPlayer=createBuyerPlayer({api,getToken:()=>token,onUnauthorized:()=>{cleanup();feedback('买家试玩访问已失效。','error');},
+  els:Object.fromEntries(['screen','state','image','empty','clock','controls','resume','pause','end'].map(name=>[name==='screen'?'root':name,$('buyer-'+name)]))});
 function identity(result){
   const account=result?.actor??result?.account??result?.principal??result?.identity??result?.user??result?.auth??result;
   if(!isRecord(account))return null;
@@ -63,7 +66,7 @@ async function health(){
   }
 }
 function renderGates(){
-  const keys=['tenantAuth','production','blueprint','art','runner','delivery','materials','stream','release','billing','billingCredit','market','providerReceipts','byok','externalSandbox','liveModel','livePayment','productionDeployment'];
+  const keys=['tenantAuth','oidc','production','productionContent','blueprint','autoqa','assembly','art','runner','delivery','materials','stream','buyerPreview','release','billing','billingCredit','market','providerReceipts','byok','externalSandbox','liveModel','livePayment','productionDeployment'];
   $('gates').innerHTML=keys.map(key=>{
     const enabled=capabilities[key];
     const [word,tone]=enabled===true?['已配置','good']:enabled===false?['未开放','warning']:['未确认',''];
@@ -81,6 +84,7 @@ $('theme').addEventListener('click',()=>{
   try{localStorage.setItem('factory-commercial-theme',next);}catch{}
 });
 function cleanup(){
+  buyerPlayer.hide({end:true});
   void streamPlayer.close({leave:true});
   token='';actor=null;identitySeq++;loadingSeq++;reviewed=null;commandFormFocus=null;
   try{sessionStorage.removeItem(STORE);}catch{}
@@ -122,6 +126,7 @@ function paneFromHash() {
 }
 function showPane(next, focus=true){
   if(!Object.hasOwn(panes,next)||!actor)return;
+  if(next!=='buyer')buyerPlayer.hide();else buyerPlayer.show();
   if(next!=='stream'){void streamPlayer.close({leave:true});$('stream-player').hidden=true;}
   paneId=next;commandId='';
   const pane=panes[paneId];
@@ -266,38 +271,48 @@ $('review').addEventListener('close',()=>{
   const focus=commandFormFocus;commandFormFocus=null;
   if(focus?.isConnected)focus.focus();
 });
-async function downloadArtifact(body,key){
-  const issued=await api.query('delivery.ticket',{grantId:body.grantId},token,key+':ticket');
-  if(typeof issued.token!=='string')throw new CommercialError('未收到可用领取凭据。');
-  let result;
-  try { result=await api.query('delivery.redeem',{token:issued.token},token,key+':redeem'); }
-  catch(err){if(keepCommand(err))throw new CommercialError('领取回执未确认，授权可能已被消耗。请读取授权记录或让授权方核对后再操作。',{status:409,code:'DOWNLOAD_UNKNOWN'});throw err;}
-  const artifact=result.artifact;
-  if(typeof artifact?.base64!=='string'||!artifact.base64||artifact.base64.length>3*1024*1024||typeof artifact.filename!=='string') {
-    throw new CommercialError('领取回执未附可验证的文件，请与授权方核对。',{status:409});
-  }
+async function saveVerified(artifact,maxEncoded=3*1024*1024) {
+  if(typeof artifact?.base64!=='string'||!artifact.base64||artifact.base64.length>maxEncoded||
+    typeof artifact.filename!=='string'||!/^[0-9a-f]{64}$/.test(artifact.sha256))
+    throw new CommercialError('回执未附受信任的文件与摘要，未保存。',{status:409});
   const bytes=Uint8Array.from(atob(artifact.base64),c=>c.charCodeAt(0));
   if(await digestBytes(bytes)!==artifact.sha256)throw new CommercialError('文件摘要与授权回执不一致，未保存。',{status:409});
   const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
   const link=document.createElement('a');link.href=url;link.download=artifact.filename.replace(/[^\p{L}\p{N}_. -]/gu,'_');document.body.append(link);link.click();link.remove();
   setTimeout(()=>URL.revokeObjectURL(url),15000);
   const {base64,...metadata}=artifact;
-  return {...result,artifact:metadata};
+  return metadata;
 }
+async function downloadArtifact(body,key){
+  const issued=await api.query('delivery.ticket',{grantId:body.grantId},token,key+':ticket');
+  if(typeof issued.token!=='string')throw new CommercialError('未收到可用领取凭据。');
+  let result;
+  try { result=await api.query('delivery.redeem',{token:issued.token},token,key+':redeem'); }
+  catch(err){if(keepCommand(err))throw new CommercialError('领取回执未确认，授权可能已被消耗。请读取授权记录或让授权方核对后再操作。',{status:409,code:'DOWNLOAD_UNKNOWN'});throw err;}
+  return {...result,artifact:await saveVerified(result.artifact)};
+}
+async function downloadAssembly(action,body,key){
+  const result=await api.query(action,body,token,key);
+  return {...result,package:await saveVerified(result.package,12*1024*1024)};
+}
+
 $('review-form').addEventListener('submit',async event=>{
   event.preventDefault();if(requestBusy||!reviewed||!available(reviewed.command))return;
   const {command,body,signature,key}=reviewed;
   outstanding.set(command.id,{signature,key});
   setBusy(true);feedback('正在提交，等待服务端回执。','info',true);
   try {
-    const result=command.download?await downloadArtifact(body,key):await api.query(command.id,body,token,key);
+    const result=command.buyerOpen?await api.query(command.id,{...body,requestId:key},token,key):command.download?await downloadArtifact(body,key):command.packageDownload?await downloadAssembly(command.id,body,key):await api.query(command.id,body,token,key);
     outstanding.delete(command.id);
     $('review').close();
     setRecords('receipt',command.title+' · 服务端回执',result);
-    if(command.streamOpen){
+    if(command.buyerOpen){
+      const open=buyerPlayer.open(result);
+      feedback(open?'已收到买家试玩回执。':'没有收到可访问的试玩会话。',open?'info':'warning');
+    }else if(command.streamOpen){
       const opened=streamPlayer.open(result);
       feedback(opened?'已收到私有试玩会话回执，等待服务端画面。':'服务端未返回可播放的会话。',opened?'info':'warning');
-    }else feedback(command.download?'文件摘要已核对，已交给浏览器下载。':'已收到服务端回执，结果见记录区。');
+    }else feedback(command.download||command.packageDownload?'文件摘要已核对，已交给浏览器下载。':'已收到服务端回执，结果见记录区。');
     refreshPane();
   }catch(err){
     if(!keepCommand(err))outstanding.delete(command.id);
@@ -305,7 +320,8 @@ $('review-form').addEventListener('submit',async event=>{
     else feedback(err.message,'error',true);
   }finally{setBusy(false);}
 });
-window.addEventListener('pagehide',()=>{void streamPlayer.close({leave:true,keepalive:true});});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)buyerPlayer.hide();else if(paneId==='buyer')buyerPlayer.show();});
+window.addEventListener('pagehide',()=>{buyerPlayer.hide();void streamPlayer.close({leave:true,keepalive:true});});
 await health();
 try {
   const stored=sessionStorage.getItem(STORE);

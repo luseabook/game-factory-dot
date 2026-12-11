@@ -76,10 +76,10 @@ function checkActive(ctx,p,bind){
     ctx.fail("AUTOQA_BUILD_NOT_READY","需要等待同一版本不可变构建进入终评",409);
   }
 }
-function insert(ctx,p,binding,blueprint,seeds,parent=null){
+function insert(ctx,p,binding,blueprint,seeds,parent=null,audioRequired=false){
   const runId=randomUUID(), attempt=parent?parent.attempt+1:1;
   let plan;
-  try{plan=makePlan({binding,blueprint,seeds,runId,createdAt:ctx.now,attempt,parentRunId:parent?.id??null});}
+  try{plan=makePlan({binding,blueprint,seeds,runId,createdAt:ctx.now,attempt,parentRunId:parent?.id??null,audioRequired});}
   catch{ctx.fail("AUTOQA_PLAN_INVALID","蓝图或预登记的三个可复现种子无效",422);}
   ctx.db.prepare(`INSERT INTO gf_autoqa_runs
     (id,tenant_id,owner_epoch,project_id,version_id,build_sha,ruleset_id,artifact_id,attempt,
@@ -94,6 +94,7 @@ const reasonFor=Object.freeze({
   CAPTURE_TIMEOUT:"核对浏览器、字体与运行时后，在相同构建和种子上重采。",
   COLLECTOR_FAILED:"先修复环境或可见读数采集；未采得证据不能给作品低分。",
   SCREENSHOT_FAILED:"确认捕获权限及磁盘预算，保留同一版本并重采真实画面。",
+  AUDIO_CAPTURE_UNAVAILABLE:"专用 PulseAudio 数字输出采不到 PCM；重新配置浏览器音频与监视器，不给作品记低分。",
 });
 
 export function handle(ctx,action,b={}){
@@ -110,6 +111,8 @@ export function handle(ctx,action,b={}){
     requireRole(ctx,planRoles);
     if(!isId(b.versionId)||!isId(b.artifactId)||!isHash(b.buildSha256)||!isId(b.rulesetId))
       ctx.fail("AUTOQA_BAD_INPUT","需要版本、规则、工件 ID 与构建 SHA-256",422);
+    if(b.audioRequired!==undefined&&typeof b.audioRequired!=="boolean")
+      ctx.fail("AUTOQA_BAD_INPUT","audioRequired 必须是真假值",422);
     const binding={tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,projectId:p.id,versionId:b.versionId,
       artifactId:b.artifactId,buildSha256:b.buildSha256,rulesetId:b.rulesetId};
     checkActive(ctx,p,binding);
@@ -123,7 +126,7 @@ export function handle(ctx,action,b={}){
       ctx.fail("AUTOQA_EVIDENCE_UNBOUND","没有找到可信构建或预登记种子",409);
     if(inputs.sourceDigest!==undefined&&inputs.sourceDigest!==digest(inputs.blueprint))
       ctx.fail("AUTOQA_EVIDENCE_UNBOUND","输入蓝图摘要与核验制品不一致",409);
-    return insert(ctx,p,binding,inputs.blueprint,inputs.seeds);
+    return insert(ctx,p,binding,inputs.blueprint,inputs.seeds,null,ctx.requireAutoQaAudio===true||b.audioRequired===true);
   }
   const row=ownedRun(ctx,p,b.runId);
   if(action==="autoqa.get")return {run:view(row)};
@@ -146,7 +149,7 @@ export function handle(ctx,action,b={}){
     if(ctx.db.prepare("SELECT 1 FROM gf_autoqa_runs WHERE parent_id=?").get(row.id)) {
       ctx.fail("AUTOQA_RETRY_NOT_ALLOWED","此失败记录已派过重采",409);
     }
-    return insert(ctx,p,plan.binding,plan.blueprint,plan.seeds,row);
+    return insert(ctx,p,plan.binding,plan.blueprint,plan.seeds,row,plan.audioRequired===true);
   }
   if(action==="autoqa.submit"){
     requireRole(ctx,submitRoles);
@@ -165,15 +168,26 @@ export function handle(ctx,action,b={}){
       throw e;
     }
     const failure=verified.manifest.failure;
-    const measured=failure?{
+    let measured=failure?{
       status:row.attempt>=3?"NEEDS_ATTENTION":"RETRY_INFRA",scope:CAPTURE_SCOPE,
       machineScore:null,failureCodes:[failure.code],findings:[{code:failure.code,title:"采证未完成",next:reasonFor[failure.code]}],
       metrics:null,notMeasured:["browser_gameplay","human_fun","platform_or_legal_approval"],
     }:evaluateCapture(plan,verified.manifest.runs);
+    const audio=verified.audio;
+    if(!failure&&audio?.status==="RETRY_INFRA"&&measured.status!=="REWORK_RECOMMENDED"){
+      measured={...measured,status:row.attempt>=3?"NEEDS_ATTENTION":"RETRY_INFRA",
+        machineScore:null,failureCodes:[...audio.failureCodes],findings:[...audio.findings]};
+    }else if(!failure&&audio?.status==="REWORK_RECOMMENDED"){
+      measured={...measured,status:"REWORK_RECOMMENDED",failureCodes:[...new Set([...measured.failureCodes,...audio.failureCodes])],
+        findings:[...measured.findings,...audio.findings]};
+    }
+    if(audio?.status==="PASS"||audio?.status==="REWORK_RECOMMENDED"&&audio.measures)
+      measured.notMeasured=measured.notMeasured.filter(k=>k!=="audio_causality");
     const report={...measured,runId:row.id,binding:plan.binding,sourceDigest:plan.sourceDigest,
       planSha256:digest(plan),observedAt:verified.manifest.observedAt,browser:verified.manifest.browser,
       evidenceSha256:verified.evidenceSha256,receiptSha256:verified.receiptSha256,
-      frameHashes:verified.frameHashes,adjudication:"INDEPENDENT_REVIEW_REQUIRED",
+      frameHashes:verified.frameHashes,audio:audio??null,audioHashes:verified.audioHashes??[],
+      adjudication:"INDEPENDENT_REVIEW_REQUIRED",
       externalReleaseStatus:"UNVERIFIED"};
     const result=ctx.db.prepare("UPDATE gf_autoqa_runs SET state=?,report=?,receipt=? WHERE id=? AND state='NEEDS_CAPTURE'")
       .run(report.status,canonical(report),canonical(b.receipt),row.id);

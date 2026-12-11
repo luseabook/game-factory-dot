@@ -14,6 +14,9 @@ const REF=ID('evidenceRef','证据引用');
 const LIST=ID('listingId','挂牌 ID');
 const ORDER=ID('orderId','订单 ID');
 const ARTIFACT=ID('artifactId','产物 ID');
+const QA_RUN=ID('runId','采证作业 ID');
+const RULE_ID=ID('rulesetId','规则版本');
+const PLAN=ID('planId','制作方案 ID');
 const RELEASE=ID('releaseId','放行申请 ID');
 const EVIDENCE=ID('evidenceId','放行证据 ID');
 const DESTINATION=ID('destination','目标标识，例如 douyin:app-id');
@@ -37,17 +40,35 @@ export const panes={
     mut('production.graybox','提交灰盒证据','条件相同的两种局势需要真实对照；不要写入占位证据。',[...COMMON,JSONFIELD('proof','灰盒证据（JSON）',scenarios)],reviewers),
     mut('production.lock_ledger','锁定制作账本','冻结目标、版本和固定种子。提交前核对全部证据。',[...COMMON,JSONFIELD('ledger','制作账本（JSON）',ledgerExample)],reviewers),
     mut('production.register_build','登记实际构建','只关联已有且已验收的执行任务或合规产物，二选一；不像执行器那样生成文件。',[...COMMON,{...ID('jobId','已完成的执行任务 ID'),required:false},{...ARTIFACT,required:false}],[...manage,'worker']),
-    mut('production.quality','登记独立终评','此操作记录独立评审的证据与裁决依据，不自动生成真人试玩。',[...COMMON,BUILD,ID('rulesetId','规则版本'),JSONFIELD('assessment','独立评审报告（JSON）',assessment)],reviewers),
+    mut('production.quality','登记独立终评','此操作记录独立评审的证据与裁决依据，不自动生成真人试玩。',[...COMMON,BUILD,ID('rulesetId','规则版本'),{...ID('autoQaRunId','已签名浏览器采证作业 ID'),required:false},JSONFIELD('assessment','独立评审报告（JSON）',assessment)],reviewers),
     mut('production.decide','提交人工裁决','审核前确认同一项目、版本、构建、规则与评审记录。',[...COMMON,ID('qualityId','终评 ID'),BUILD,ID('rulesetId','规则版本'),PICK('decision','决定',[['SELF_USE','批准自用'],['LISTING','批准申请挂牌'],['REWORK','要求返工'],['KILL','淘汰']]),ID('subjectId','申报主体 ID（自用时填写）',{required:false}),BOX('reason','裁决理由')],owners),
+    mut('production.promote_assembly','将签名组装包送入全新版本','只从已批准的原版本创建新版本。填入组装包的构建摘要；新版本必须重做实包验收与独立审批。',[...COMMON,ID('assemblyId','组装包 ID'),BUILD,BOX('changeNote','新版本变更说明')],owners,gate('assembly')),
     mut('production.start_rework','开启返工版本','保留历史裁决，仅从当前版本创建后续工作。',[...COMMON,BOX('changeNote','返工说明')])
   ]},
   blueprint:{name:'蓝图与产物',kicker:'DECLARATIVE ARTIFACTS',description:'将声明式蓝图编译为可复核产物。登记后另按生产版本审核。',scope:'只收经过限定的 JSON 蓝图或精确成功的网关任务 ID。不会执行用户脚本、外部 URL 或任意代码。获签编译产物不等于通过质量审计或正式发布。',reads:[],commands:[
+    query('content.list','查看制作方案','查看冻结候选所绑定的制作方案和来源摘要。',[PROJ]),
+    query('content.get','读取指定制作方案','读取具体关卡和绑定摘要。',[PROJ,PLAN]),
+    mut('content.register','锁定声明式制作方案','只能选一个方案 JSON 或已核验成功的概念任务。候选、关卡和内容均由服务端验证。',[...COMMON,{...JSONFILE('plan','制作方案 JSON（最多 48 KiB）',49152),required:false},{...ID('gatewayJobId','已核验的概念网关任务'),required:false}],manage,gate('productionContent')),
     query('blueprint.list','查看项目蓝图产物','按项目 ID 查看产物与编译摘要。',[PROJ]),
     query('blueprint.get','读取产物元数据','查看编译产物的固定 ID、SHA-256 和来源摘要，不在此处运行用户内容。',[PROJ,ARTIFACT]),
-    mut('blueprint.register','编译登记蓝图','上传一个 JSON 文件，或输入用途相符且已确认成功的网关任务 ID。编译登记只发生在复核确认后。',[...COMMON,{...JSONFILE('blueprint','声明式 JSON 文件（最多 32 KiB）'),required:false},{...ID('gatewayJobId','已确认的网关任务 ID'),required:false}],manage,gate('blueprint')),
+    mut('blueprint.register','编译登记蓝图','选择一个蓝图文件、成功网关任务，或已锁定方案内的确切关卡。',[...COMMON,{...JSONFILE('blueprint','声明式 JSON 文件（最多 32 KiB）'),required:false},{...ID('gatewayJobId','已确认的网关任务 ID'),required:false},{...ID('contentPlanId','制作方案 ID'),required:false},{...ID('levelId','方案关卡 ID'),required:false}],manage,gate('blueprint')),
     mut('blueprint.attach_delivery','登记已批准蓝图的交付包','只登记与当前已批准构建相符的签名包，不授予下载或发布权限。',[PROJ,ARTIFACT],owners,gate('blueprint'))
   ]},
+  qa:{name:'实包采证',kicker:'SIGNED PLAYABLE QA',description:'用独立采集器验收当前签名构建。',scope:'技术证据只针对本构建。不能由浏览器采证代签真人评审，也不会发布作品。',reads:[],commands:[
+    query('autoqa.list','查看签名采证作业','按项目查询采证及历史结果。',[PROJ]),
+    query('autoqa.get','查看指定作业状态','查看实际作业所绑定的版本、构建和技术结论。',[PROJ,QA_RUN]),
+    query('autoqa.rework','查看技术整改项','读取同包签名采证的整改原因；不能提交替代通过声明。',[PROJ,QA_RUN]),
+    mut('autoqa.create','锁定本构建的采证计划','采集器使用服务端预登记的种子。',[PROJ,VER,BUILD,RULE_ID,ARTIFACT],[...manage,...reviewers],gate('autoqa')),
+    mut('autoqa.submit','提交独立采集器签名回执','只接受原始采集器 JSON；浏览器不会签发或改写证据。',[PROJ,QA_RUN,JSONFILE('receipt','签名采证回执 JSON（最多 8 MiB）',8*1024*1024)],[...manage,...reviewers,'worker'],gate('autoqa')),
+    mut('repair.propose','运行有边界的自动修复','仅依据已签名技术失败，最多生成一个可验证候选。不能调低目标或跳过人工评审。',[PROJ,REV,QA_RUN],manage,gate('autoqa')),
+    mut('repair.apply','把验证后的修复写入独立新版本','只在旧版独立终评已判整改后执行，保留旧记录与试验种子，不继承通过。',[...COMMON,ID('proposalId','修复候选 ID')],manage,gate('autoqa')),
+    mut('autoqa.retry','申请同包重采','仅限已核验的采集设施故障；不能更换种子或刷质量分。',[PROJ,QA_RUN],[...manage,...reviewers],gate('autoqa'))
+  ]},
   art:{name:'素材权利',kicker:'ARTWORK RIGHTS',description:'按项目版本与构建登记商业素材、独立复核和固定清单。',scope:'记录已有获准的权利证明；页面不生成授权、不是模型调用入口，也不代替商用许可。衍生素材需绑定已获准的锚点。',reads:[],commands:[
+    query('assembly.list','读取签名组装包','查看同版本的真实素材组装记录。',[PROJ,VER,BUILD]),
+    mut('assembly.get','下载明确获准的签名组装 ZIP','内部导出需要匹配本人、当前版本、组装包精确摘要和有效期。下载不是发布。',[PROJ,VER,BUILD,ID('assemblyId','组装包 ID')],owners,{gate:'assembly',packageDownload:true,transform:v=>({...v,download:true})}),
+    mut('assembly.build','组装已授权素材','输入覆盖所有必需插槽的固定映射；生成独立摘要，不继承旧包审批。',[PROJ,VER,BUILD,ID('blueprintArtifactId','原签名蓝图产物 ID'),ID('artManifestSha256','已封存的素材清单 SHA-256',{pattern:'[0-9a-f]{64}'}),JSONFIELD('placements','插槽和素材 ID（JSON 数组）',[{slot:'cover',assetId:'素材 ID'}],'array')],manage,gate('assembly')),
+    mut('assembly.get_promoted','下载独立复验批准后的新 ZIP','仅适用于新的已批准版本。服务端还会核对下载许可、权利与字节摘要。',[PROJ,VER,BUILD],owners,{gate:'assembly',packageDownload:true,transform:v=>({...v,download:true})}),
     query('art.list','查看素材与复核清单','读取指定版本和构建对应的可见元数据，不显示权利原文或图片字节。',[PROJ,VER,BUILD]),
     mut('art.register','登记素材权利记录','仅登记已获准的源文件或已成功的素材网关结果。选择文件或填写网关任务；不得同时提供。',[PROJ,VER,BUILD,PICK('purpose','类型',[['ART_ANCHOR','视觉锚点'],['ART_VARIANT','衍生素材']]),ID('rightsRef','已核实的权利证明引用'),{...ID('anchorId','已批准的锚点 ID（衍生素材）'),required:false},{...FILE('file','素材源图（最多 2 MiB）'),required:false,accept:'image/png,image/jpeg,image/webp',kind:'image'},{...ID('gatewayJobId','成功的素材任务 ID'),required:false},{...ID('filename','网关文件名（文件上传留空）'),required:false},{...ID('sha256','网关文件 SHA-256（文件上传留空）',{pattern:'[0-9a-f]{64}',maxlength:64}),required:false}],manage,gate('art')),
     mut('art.review','提交独立素材复核','按当前构建和当前修订核对权利、用途与衍生关系。本操作只登记当前角色的意见。',[PROJ,VER,BUILD,ID('assetId','素材 ID'),REV,PICK('decision','复核决定',[['APPROVE','认可'],['REJECT','拒绝']]),BOX('reason','依据')],[...owners,...reviewers],gate('art')),
@@ -81,6 +102,10 @@ export const panes={
     mut('materials.register','登记材料文件','上传当前批准构建的材料；只完成摘要与版本绑定，不代表申报通过。',[PROJ,BUILD,PICK('type','材料类别',[['PLAY_SCREENSHOTS','试玩截图'],['USER_MANUAL','使用手册'],['SOFTWARE_INFO','软件信息'],['ASSET_LICENSES','资产许可'],['PRIVACY_NOTICE','隐私说明'],['USER_TERMS','使用条款']]),FILE('file','材料文件（最多 2 MiB）')],manage,gate('materials')),
     mut('materials.prepare','生成材料核对清单','只汇总同一构建的登记材料，不代表已经外部提交。',[PROJ,BUILD,JSONFIELD('inputs','材料引用（JSON 数组）',[{type:'USER_MANUAL',artifactId:'材料文件 ID'}],'array')],manage,gate('materials'))
   ]},
+  buyer:{name:'买家试玩',kicker:'LICENSED BUYER PREVIEW',description:'查看获授权的公开短片、开启指定挂牌的买家试玩。',scope:'最多 45 秒净试玩。掉线或缺少隔离节点的可核验画面时停表。只接收经过校验的光栅画面，不传源码。',reads:[],commands:[
+    mut('buyerpreview.open','申请买家私有试玩','绑定当前账号、挂牌与专用访问证明，不向机构扣款。按业务键只占用一次额度。',[LIST,ID('proofRef','已授权的买家证明引用')],['owner','buyer'],{gate:'buyerPreview',buyerOpen:true}),
+    mut('buyerpreview.publish_clip','登记已授权的公开预告','仅允许同挂牌、同版本、经核验权利的只读预告。未核验的外部素材不会公开。',[LIST,ID('licenseRef','已核验的公开使用授权引用')],owners,gate('buyerPreview'))
+  ]},
   market:{name:'资产交易',kicker:'ASSET MARKET',description:'独占挂牌、占单和版本绑定的交接。查看权利、款项与平台换主是否分别确认。',scope:'界面不发起站外付款。创建支付指令只会登记一条待处理记录；不表示已扣款、已到账、权利生效或渠道受理。',reads:['market.list'],commands:[
     query('market.status','读取挂牌或订单','分别填写挂牌或订单 ID；不能同时填写。',[{...LIST,required:false},{...ORDER,required:false}]),
     mut('market.publish','申请发布挂牌','仅限已核验的版本与权利证据。确认后提交平台内部挂牌申请。',[PROJ,BUILD,REF],owners,gate('market')),
@@ -109,7 +134,7 @@ export const labels={
   providerReceipts:'机构回执',billing:'积分账本',billingCredit:'管理入账',provider:'外部机构',payments:'外部支付',
   production:'生产评审',externalTenants:'外部租户',externalSandbox:'外租户隔离池',unity:'Unity 构建',media:'媒体制作',
   liveModel:'真实模型调用',livePayment:'真实收付款',productionDeployment:'生产部署',
-  blueprint:'声明式蓝图编译',art:'素材权利复核',stream:'私有试玩画面',release:'发布放行'
+  blueprint:'声明式蓝图编译',productionContent:'制作方案',autoqa:'独立实包采证',assembly:'真实素材组装',buyerPreview:'外部买家试玩',oidc:'OIDC 受信身份',art:'素材权利复核',stream:'私有试玩画面',release:'发布放行'
 };
 export const enableFor=(command,role,capabilities={})=>{
   if (command.roles&&!command.roles.includes(role)) return false;

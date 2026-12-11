@@ -15,6 +15,7 @@
     "init:commercial": "node scripts/commercial-init.mjs",
     "test:commercial-browser": "node apps/commercial-console/browser-smoke.mjs",
     "run:gateway": "node scripts/commercial-gateway-once.mjs",
+    "run:autoqa": "node scripts/commercial-autoqa-once.mjs",
     "run:worker": "node packages/commercial-runner/once.mjs",
     "build:douyin": "node packages/douyin-runtime/build.mjs",
     "init:blueprints": "node scripts/commercial-blueprint-key.mjs",
