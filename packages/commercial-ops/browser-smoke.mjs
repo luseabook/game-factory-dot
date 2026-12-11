@@ -74,13 +74,18 @@ try {
     await page.locator('#login-button').click();
     await page.locator('#authenticated').waitFor({state:'visible'});
   }
+  async function openOps(){
+    const menu=page.locator('#menu-toggle');
+    if(await menu.isVisible()&&await menu.getAttribute('aria-expanded')==='false')await menu.click();
+    await page.locator('[data-pane=ops]').click();
+  }
   async function apiAs(principal,body={}){
     const response=await page.request.post(origin+'/commercial/api',{headers:{Authorization:'Bearer '+principal.token},data:{action:'ops.summary',body}});
     return [response.status(),await response.json()];
   }
   await page.goto(origin+'/commercial/');
   await login(principals[0]);
-  await page.locator('[data-pane=ops]').click();
+  await openOps();
   const dash=page.locator('#ops-dashboard');
   await page.locator('#ops-dashboard[data-state=ready]').waitFor();
   assert.match(await dash.getByTestId('ops-pools').innerText(),/没有在线探测/);
@@ -96,7 +101,7 @@ try {
   assert.doesNotMatch(JSON.stringify(op),/PRIVATE|private-other|private-custody|not-exposed/);
   assert.equal((await apiAs(principals[0],{tenantId:'studio-other'}))[0],422);
   await page.setViewportSize({width:390,height:844});
-  await dash.getByRole('button',{name:'对账',exact:true}).click();
+  await dash.getByRole('button',{name:'跳到对账',exact:true}).click();
   assert.equal(await page.evaluate(()=>document.activeElement?.id),'ops-title-market');
   assert.equal(await dash.evaluate(e=>e.scrollWidth<=Math.ceil(e.getBoundingClientRect().width)),true);
   await page.locator('#reload-pane').click();
@@ -106,11 +111,13 @@ try {
   await page.locator('#logout').click();
   assert.equal(await dash.innerText(),'');
   await login(principals[1]);
+  await openOps();
   await page.locator('#ops-dashboard[data-state=ready]').waitFor();
   assert.match(await dash.innerText(),/instruction-private-other/);
   assert.doesNotMatch(await dash.innerText(),/instruction-studio-op/);
   await page.locator('#logout').click();
   await login(principals[2]);
+  await openOps();
   assert.match(await dash.innerText(),/没有运营看板访问权限/);
   assert.equal((await apiAs(principals[2]))[0],403);
   assert.equal(apiOps.length,3,'unauthorized pane open does not fetch any operations snapshot');

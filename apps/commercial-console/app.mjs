@@ -6,17 +6,19 @@ import { createStreamPlayer } from './stream-player.mjs';
 import { createProjectWorkflow } from './project-workflow.mjs';
 import { createOpsDashboard, canViewOps } from './ops-dashboard.mjs';
 import { mountTenantConsole } from './tenants.mjs';
+import { createWorkspaceHome } from './workspace-home.mjs';
 
 const $=id=>document.getElementById(id);
 const api=makeCommercialApi();
 const specialty={
+  home:{name:'首页',kicker:'',description:'查看本工作区的项目、待办与阻塞',scope:'',reads:[],commands:[]},
   projects:{name:'项目流程',kicker:'PROJECT DESK',description:'在同一个项目里看版本、证据、审批与下一步。',scope:'快捷操作只预填当前版本，不自动审批。',reads:[],commands:[]},
   tenants:{name:'租户与成员',kicker:'WORKSPACE ACCESS',description:'管理当前租户及成员访问。',scope:'需经服务器授权；租户之间互不开放。',reads:[],commands:[]},
   ops:{name:'运营看板',kicker:'OPERATIONS DESK',description:'查看实际隔离节点、异常和对账待办。',scope:'预生产数据不等同于生产可用性或真实入账。',reads:[],commands:[]}
 };
 const panes={...commandPanes,...specialty};
 const STORE='game-factory:commercial-token';
-let token='',actor=null,capabilities={},environmentReady=false,paneId='projects',commandId='',loadingSeq=0,identitySeq=0;
+let token='',actor=null,capabilities={},environmentReady=false,paneId='home',commandId='',loadingSeq=0,identitySeq=0;
 let requestBusy=false,reviewed=null,commandFormFocus=null,healthResult=null;
 const outstanding=new Map();
 const reads=new Map();
@@ -37,6 +39,11 @@ const buyerPlayer=createBuyerPlayer({api,getToken:()=>token,onUnauthorized:()=>{
 const workflowOptions=id=>({root:$(id),api,getToken:()=>token,getActor:()=>actor,getCapabilities:()=>capabilities,
   onUnauthorized:()=>{cleanup();feedback('会话已失效，请重新登录。','error');},handoff:openPrefilledCommand});
 const projectWorkflow=createProjectWorkflow(workflowOptions('project-workflow'));
+const workspaceHome=createWorkspaceHome({root:$('workspace-home'),api,
+  getSession:()=>actor?{token,actor,identity:identitySeq}:null,capabilities:()=>capabilities,
+  goPane:next=>navigatePane(next),openProject:openHomeProject,
+  openIntake:()=>openPrefilledCommand('production.intake',{}),
+  onUnauthorized:()=>{cleanup();feedback('会话已失效，请重新登录。','error');}});
 const opsDashboard=createOpsDashboard({root:$('ops-dashboard'),api,
   getSession:()=>actor?{...actor,token,capabilities}:null,onUnauthorized:()=>{cleanup();feedback('会话已失效，请重新登录。','error');}});
 const tenantOptions={getToken:()=>token,getActor:()=>actor,enabled:()=>capabilities.tenantEnrollment===true,
@@ -44,10 +51,11 @@ const tenantOptions={getToken:()=>token,getActor:()=>actor,enabled:()=>capabilit
 const enrollment=mountTenantConsole({...tenantOptions,mode:'enrollment',root:$('tenant-enrollment')});
 const tenantManagement=mountTenantConsole({...tenantOptions,mode:'management',root:$('tenant-workspace')});
 function refreshEnrollment(){
+  $('guest-storefront').hidden=!!actor||capabilities.storefront!==true;
   $('tenant-enrollment').hidden=!!actor||capabilities.tenantEnrollment!==true;
   if(!actor)void enrollment.refresh();else enrollment.reset();
 }
-const extraViews={projects:projectWorkflow,tenants:{
+const extraViews={home:workspaceHome,projects:projectWorkflow,tenants:{
   show:()=>{
     const disabled=$('tenant-unavailable');
     const supported=capabilities.tenantEnrollment===true&&token.startsWith('gft_');
@@ -95,6 +103,8 @@ async function health(){
   }
   refreshEnrollment();
   if(actor) {
+    if(paneId==='home'){workspaceHome.render();return;}
+    if(Object.hasOwn(specialty,paneId))return;
     const form=$('command-form');
     if(form&&[...form.elements].some(e=>e.value&&(e.tagName==='TEXTAREA'||e.tagName==='INPUT')&&e.type!=='checkbox')) {
       for(const option of $('command-select').options) {
@@ -133,6 +143,7 @@ function cleanup(){
   projectReturn=null;$('project-return').hidden=true;
   void streamPlayer.close({leave:true});
   document.body.classList.remove('session-ready');
+  setDirectory(false);
   token='';actor=null;identitySeq++;loadingSeq++;reviewed=null;commandFormFocus=null;
   try{sessionStorage.removeItem(STORE);}catch{}
   outstanding.clear();reads.clear();
@@ -159,7 +170,7 @@ async function connect(value,{preserveIssued=false}={}){
     $('login').hidden=true;$('authenticated').hidden=false;$('logout').hidden=false;$('account-tag').hidden=false;
     $('account-tag').textContent=Object.hasOwn(roles,actor.role)?roles[actor.role]:actor.role;
     $('account-summary').textContent='租户 '+actor.tenantId+' · 用户 '+actor.userId+'。操作以服务端授权为准。'+(token.startsWith('gft_')?'当前凭据仅在本页内存中，刷新后需重新登录。':'');
-    feedback();renderGates(); showPane(paneFromHash(),false);return true;
+    feedback();renderGates();showPane(paneFromHash());return true;
   }catch(err){
     if(!preserveIssued)cleanup();
     feedback(err.message||'暂时无法进入工作区。','error');
@@ -170,13 +181,13 @@ async function connect(value,{preserveIssued=false}={}){
 $('login-form').addEventListener('submit',event=>{event.preventDefault();connect($('token').value);});
 $('logout').addEventListener('click',()=>{
   if(requestBusy)return;
-  cleanup();feedback('本次浏览器会话已退出。');$('token').focus();
+  cleanup();history.replaceState(null,'','#home');feedback('本次浏览器会话已退出。');$('token').focus();
 });
 function paneFromHash() {
   const item=location.hash.slice(1);
-  return Object.hasOwn(panes,item)?item:'projects';
+  return Object.hasOwn(panes,item)?item:'home';
 }
-function showPane(next, focus=true){
+function showPane(next, focus=true,{refresh=true}={}){
   if(!Object.hasOwn(panes,next)||!actor)return;
   if(next!=='buyer')buyerPlayer.hide();else buyerPlayer.show();
   if(next!=='stream'){void streamPlayer.close({leave:true});$('stream-player').hidden=true;}
@@ -189,13 +200,13 @@ function showPane(next, focus=true){
   $('pane-kicker').textContent=pane.kicker;
   $('pane-title').textContent=pane.name;
   $('crumb').textContent=pane.name;
-  $('pane-caption').textContent=pane.description;$('pane-notice').textContent=pane.scope;
+  $('pane-caption').textContent=pane.description;$('pane-notice').textContent=pane.scope;$('pane-notice').hidden=!pane.scope;
   for(const a of document.querySelectorAll('[data-pane]')) {
     if(a.dataset.pane===next)a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current');
   }
   if(!Object.hasOwn(specialty,next))renderCommands();
   if(focus)$('pane-title').focus({preventScroll:true});
-  refreshPane();
+  if(refresh)return refreshPane();
 }
 function setRecords(id,title,data,mode='default'){
   reads.set(id,{title,data,mode});
@@ -247,12 +258,20 @@ $('main-sidebar').addEventListener('keydown',event=>{
     event.preventDefault();setDirectory(false,{restore:true});
   }
 });
-document.querySelectorAll('[data-pane]').forEach(a=>a.addEventListener('click',event=>{
-  event.preventDefault();if(requestBusy)return;
-  history.replaceState(null,'','#'+a.dataset.pane);
-  if(actor){reads.clear();showPane(a.dataset.pane);}
-  else $('token').focus({preventScroll:false});
-}));
+function navigatePane(next){
+  if(requestBusy||!Object.hasOwn(panes,next))return;
+  if(!actor){$('token').focus({preventScroll:false});return;}
+  history.replaceState(null,'','#'+next);reads.clear();return showPane(next);
+}
+async function openHomeProject(id){
+  if(requestBusy||!actor||paneId!=='home')return;
+  const scope=identitySeq;
+  projectWorkflow.reset();
+  history.replaceState(null,'','#projects');reads.clear();showPane('projects',false,{refresh:false});
+  await projectWorkflow.show();
+  if(scope===identitySeq&&paneId==='projects')await projectWorkflow.open(id);
+}
+document.querySelectorAll('[data-pane]').forEach(a=>a.addEventListener('click',event=>{event.preventDefault();navigatePane(a.dataset.pane);}));
 window.addEventListener('hashchange',()=>{if(!requestBusy&&actor){reads.clear();showPane(paneFromHash());}});
 $('reload-pane').addEventListener('click',()=>{if(!requestBusy)refreshPane();});
 $('check').addEventListener('click',()=>health());
@@ -318,15 +337,17 @@ function renderForm(){
   $('command-form').addEventListener('submit',async event=>{
     event.preventDefault();if(requestBusy||!available(command))return;
     const form=event.currentTarget;
-    const trigger=$('review-command');
-    trigger.disabled=true;
+    if(form.dataset.decoding==='true'||$('review').open)return;
+    const trigger=event.submitter?.form===form?event.submitter:form.querySelector('#review-command');
+    const scope=identitySeq;
+    form.dataset.decoding='true';trigger?.setAttribute('aria-disabled','true');
     try {
       const body=canonical(await decodeForm(form,command));
-      if(!form.isConnected||!available(command))return;
-      if(command.mutates)await openReview(command,body);
+      if(!form.isConnected||!available(command)||scope!==identitySeq)return;
+      if(command.mutates)await openReview(command,body,{trigger,form,scope});
       else readCommand(command,body);
     }catch(err){feedback(err.message,'error');}
-    finally{if(trigger.isConnected)trigger.disabled=!available(command);}
+    finally{delete form.dataset.decoding;trigger?.removeAttribute('aria-disabled');}
   });
 }
 async function readCommand(command,body){
@@ -343,16 +364,16 @@ async function readCommand(command,body){
     feedback(err.message,'error');
   }finally{setBusy(false);}
 }
-async function openReview(command,body){
+async function openReview(command,body,{trigger,form,scope}){
   const previous=outstanding.get(command.id);
   const signature=await digestBytes(new TextEncoder().encode(JSON.stringify(body)));
-  if(!actor||!available(command)||command.id!==commandId)return;
+  if(!actor||scope!==identitySeq||!form.isConnected||!available(command)||command.id!==commandId||$('review').open)return;
   if(previous&&previous.signature!==signature) {
     feedback('这类操作还有未确认的请求，须用上次完全相同的字段重试。','warning');
     return;
   }
   reviewed={command,body,signature,key:previous?.key??makeKey()};
-  commandFormFocus=document.activeElement;
+  commandFormFocus={trigger,scope,paneId,commandId};
   $('review-title').textContent='复核：'+command.title;
   $('review-info').textContent=command.summary;
   $('submit-review').textContent=command.title;
@@ -361,12 +382,22 @@ async function openReview(command,body){
     return val===undefined?'':`<div><dt>${escape(f.label)}</dt><dd>${escape(summarizeArgument(f.key,val))}</dd></div>`;
   }).join('');
   feedback('', 'info', true);
+  // Native close can restore the focused opener across browser versions. Keep
+  // the actual submitter enabled and give it focus before opening the modal.
+  trigger?.focus({preventScroll:true});
   $('review').showModal();$('cancel-review').focus();
 }
-function closeReview(){if(!requestBusy)$('review').close();}
+function restoreReviewFocus(){
+  const focus=commandFormFocus;
+  if(!focus||!actor||identitySeq!==focus.scope||paneId!==focus.paneId)return;
+  const candidate=focus.trigger?.isConnected?focus.trigger:focus.commandId===commandId?$('review-command'):null;
+  if(candidate&&!candidate.disabled&&candidate.getClientRects().length)candidate.focus({preventScroll:true});
+  else $('pane-title').focus({preventScroll:true});
+}
+function closeReview(){if(!requestBusy&&$('review').open){$('review').close();restoreReviewFocus();}}
 $('close-review').addEventListener('click',closeReview);
 $('cancel-review').addEventListener('click',closeReview);
-$('review').addEventListener('cancel',event=>{if(requestBusy)event.preventDefault();});
+$('review').addEventListener('cancel',event=>{event.preventDefault();closeReview();});
 $('review').addEventListener('keydown',event=>{
   if(event.key!=='Tab')return;
   const items=[...$('review').querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href]')]
@@ -383,8 +414,7 @@ $('review').addEventListener('close',()=>{
   reviewed=null;
   const secret=$('command-form')?.querySelector('input[type=password]');
   if(secret)secret.value='';
-  const focus=commandFormFocus;commandFormFocus=null;
-  if(focus?.isConnected)focus.focus();else if(actor)$('pane-title').focus({preventScroll:true});
+  restoreReviewFocus();commandFormFocus=null;
 });
 async function saveVerified(artifact,maxEncoded=3*1024*1024) {
   if(typeof artifact?.base64!=='string'||!artifact.base64||artifact.base64.length>maxEncoded||

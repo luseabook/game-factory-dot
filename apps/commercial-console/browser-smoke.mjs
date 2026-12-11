@@ -111,8 +111,9 @@ try {
   assert.ok(await page.locator('#command-select option[value="market.publish"]').isDisabled(),'market writes gated off without authority');
   await page.locator('#logout').click();
   await page.locator('#login').waitFor();
+  assert.equal(await page.locator('#nav').isVisible(),false);
   assert.equal(await page.evaluate(()=>sessionStorage.getItem('game-factory:commercial-token')),null);
-  await jump('production');await signIn(second);
+  await signIn(second);await jump('production');
   await page.locator('#records').getByText('获准的内置原型',{exact:true}).waitFor();
   await command('production.get');
   await field('projectId',result.project.id);

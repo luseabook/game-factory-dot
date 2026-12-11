@@ -390,7 +390,7 @@ async function processAction(actor,req,{action,body:b}={}){
 const consoleAssets=new Set([
   'app.mjs','style.css','ui-tokens.css','client.mjs','commands.mjs','presentation.mjs','stream-player.mjs','buyer-player.mjs',
   'project-workflow.mjs','project-workflow.css','storefront.mjs','storefront.css','tenants.mjs','tenants.css',
-  'ops-dashboard.mjs','ops-dashboard.css'
+  'ops-dashboard.mjs','ops-dashboard.css','workspace-home.mjs'
 ]);
 function sendStatic(res,filename){
   const f=resolve(root,'apps/commercial-console',filename);

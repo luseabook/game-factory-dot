@@ -65,7 +65,7 @@
         <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
 
         <section class="panel" aria-labelledby="projects-title">
-          <div class="section-header"><div><h2 id="projects-title">制作队列</h2><p>打开项目查看当前检查点和证据。</p></div><span class="section-count" id="project-count">正在载入</span></div>
+          <div class="section-header"><div><h2 id="projects-title" tabindex="-1">制作队列</h2><p>这里显示每个项目卡在哪一步、建议由谁接手。</p></div><span class="section-count" id="project-count">正在载入</span></div>
           <div class="stats" role="group" aria-label="服务端队列统计" id="stats" aria-busy="true"><span class="hint">正在读取队列统计…</span></div>
           <div id="projects"><div class="empty">正在载入项目…</div></div>
           <details class="pipeline-guide"><summary>查看制作顺序</summary>
@@ -84,9 +84,9 @@
           <div class="intake-grid">
             <div class="intake-input">
               <h3>添加提案</h3>
-              <p>导入含 10 个不同提案的 JSON；或用演示样本验证工作流。演示数据不代表市场调研。</p>
-              <div class="row wrap"><button class="button" id="demo" type="button"><svg aria-hidden="true"><use href="#i-flask"/></svg>载入演示样本</button><label class="button file-button"><svg aria-hidden="true"><use href="#i-file"/></svg>导入 JSON<input id="file" class="sr-only" type="file" accept=".json,application/json"></label></div>
-              <details class="paste"><summary>粘贴 JSON</summary><label for="json-input">提案 JSON</label><textarea id="json-input" rows="6" spellcheck="false" aria-describedby="json-help"></textarea><p id="json-help" class="hint">支持候选数组，或包含 <code>candidates</code> 的对象。</p><button class="button" type="button" id="parse">预览提案</button></details>
+              <p>一次提交 10 个不同提案。也可以用演示样本走一遍流程，演示数据不代表市场调研。</p>
+              <div class="row wrap"><button class="button" id="demo" type="button"><svg aria-hidden="true"><use href="#i-flask"/></svg>载入演示样本</button><label class="button file-button"><svg aria-hidden="true"><use href="#i-file"/></svg>导入提案文件<input id="file" class="sr-only" type="file" accept=".json,application/json"></label></div>
+              <details class="paste"><summary>粘贴提案</summary><label for="json-input">提案 JSON</label><textarea id="json-input" rows="6" spellcheck="false" aria-describedby="json-help"></textarea><p id="json-help" class="hint">支持候选数组，或包含 <code>candidates</code> 的对象；也可直接导入该格式的 JSON 文件。</p><button class="button" type="button" id="parse">预览提案</button></details>
             </div>
             <div class="intake-preview"><div class="row between"><h3>待提交提案</h3><span class="section-count" id="draft-count" aria-live="polite">0 / 10</span></div><div id="draft" class="draft-list"><p class="hint">尚未添加提案。添加 10 项后才能提交。</p></div><div class="row wrap"><button id="submit-batch" class="button primary" type="button" disabled>提交批次<svg aria-hidden="true"><use href="#i-arrow"/></svg></button><button id="clear" class="button ghost" type="button" disabled>清空</button></div></div>
           </div>
@@ -106,6 +106,6 @@
     <header class="drawer-header"><div><span class="eyebrow">项目详情</span><h2 id="drawer-title">项目详情</h2></div><button class="button icon" type="button" id="close-drawer" aria-label="关闭项目详情"><svg aria-hidden="true"><use href="#i-x"/></svg></button></header>
     <div id="drawer-body"></div>
   </dialog>
-  <dialog id="confirmation" class="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-info"><form method="dialog" id="confirm-form"><h2 id="confirm-title">确认裁决</h2><p id="confirm-info"></p><div id="confirmation-message" class="notice local-notice" role="status" hidden></div><label for="reason">裁决依据</label><textarea id="reason" name="reason" required maxlength="500" rows="4" aria-describedby="reason-hint"></textarea><p id="reason-hint" class="hint">写下你实际观察到的结果和决定理由。</p><div class="row end"><button type="button" class="button" id="cancel-decision">取消</button><button type="submit" class="button primary" id="confirm-decision">确认提交</button></div></form></dialog>
+  <dialog id="confirmation" class="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-info"><form method="dialog" id="confirm-form"><h2 id="confirm-title">确认裁决</h2><p id="confirm-info"></p><details class="technical" id="confirmation-meta"><summary>查看裁决绑定的构建</summary><p>构建 SHA-256：<code id="confirmation-digest"></code></p></details><div id="confirmation-message" class="notice local-notice" role="status" hidden></div><label for="reason">裁决依据</label><textarea id="reason" name="reason" required maxlength="500" rows="4" aria-describedby="reason-hint"></textarea><p id="reason-hint" class="hint">写下你实际观察到的结果和决定理由。</p><div class="row end"><button type="button" class="button" id="cancel-decision">取消</button><button type="submit" class="button primary" id="confirm-decision">确认提交</button></div></form></dialog>
 </body>
 </html>

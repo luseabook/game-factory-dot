@@ -357,11 +357,48 @@ async function commercialBehavior(origin){
   const env=await isolated(390),{page,writes}=env;
   try{
     await page.goto(origin+'/commercial/');
+    await verify('commercial guest sees access controls rather than workspace modules',async()=>{
+      await page.locator('#login').waitFor();
+      assert.equal(await page.locator('#nav').isVisible(),false);
+      assert.equal(await page.locator('#menu-toggle').isVisible(),false);
+      assert.equal(await page.locator('#theme').isVisible(),true);
+      assert.equal(await page.locator('#workspace-home').isVisible(),false);
+      await noOverflow(page,390);
+    });
     await verify('commercial fixture staged/role wording is explicit',async()=>{
       await hasText(page.locator('#stage'),/预生产|演练|受控|未配置|未确认/);
       await auth(page,'commercial',owner);await checkMemory(page,owner.token);
     });
     if(!await page.locator('#authenticated').isVisible())return;
+    await verify('commercial authenticated arrival prioritizes work, projects and blocks',async()=>{
+      const home=page.locator('#workspace-home');
+      await page.locator('#workspace-home[data-home-state=ready]').waitFor();
+      for(const lane of ['work','projects','blocked'])await home.locator('[data-home-'+lane+']').waitFor();
+      assert.equal(await home.locator('[data-home-project]').count(),0,'empty tenant must not show seeded or cross-tenant projects');
+      assert.equal(writes.filter(x=>['production.intake','production.decide'].includes(x)).length,0);
+      await noOverflow(page,390);await picture(page,'commercial-home-empty-390');
+    });
+    await verify('commercial home distinguishes a failed refresh and offers keyboard recovery',async()=>{
+      const url=origin+'/commercial/api', home=page.locator('#workspace-home');
+      let rejectRead=true;
+      const intercept=async route=>{
+        if(rejectRead&&route.request().postDataJSON()?.action==='production.list')
+          return route.fulfill({status:503,contentType:'application/json',body:'{"error":{"code":"PROBE_READ_FAILED"}}'});
+        return route.continue();
+      };
+      await page.route(url,intercept);
+      try{
+        await page.locator('#reload-pane').click();
+        await page.locator('#workspace-home[data-home-state=error]').waitFor();
+        await hasText(home.getByRole('status'),/上次读取|未确认/);
+        const retry=home.locator('[data-home-retry]');
+        await retry.waitFor();
+        rejectRead=false;
+        await retry.focus();await page.keyboard.press('Enter');
+        await page.locator('#workspace-home[data-home-state=ready]').waitFor();
+        assert.equal(await page.evaluate(()=>document.activeElement?.id),'home-title');
+      }finally{await page.unroute(url,intercept);}
+    });
     await verify('commercial 390px menu is collapsed, keyboard-operable and scoped',async()=>{
       const menu=page.locator('#menu-toggle'), nav=page.locator('#nav');
       assert.ok(await menu.isVisible(),'mobile navigation toggle missing');
@@ -507,6 +544,8 @@ async function existingBehavior(){
   const suites=[
     ['real storefront released fixture, licensed preview and one locked order after lost acknowledgment',
       ['--test','--test-name-pattern=scoped Runner production and market','tests/commercial-server-flow.test.mjs'],{FACTORY_STOREFRONT_BROWSER:'1'}],
+    ['real two-listing storefront comparison, licensed preview and authorized lock',
+      ['apps/commercial-console/storefront-comparison-smoke.mjs'],{}],
     ['commercial actual project and scoped billing sandbox smoke',['apps/commercial-console/browser-smoke.mjs'],{}],
     ['project prefill and unshared signed evidence in actual Chromium',['apps/commercial-console/project-workflow-browser-smoke.mjs'],{}],
     ['managed enrollment, unauthorised retries, role scope and credential rotation in Chromium',
@@ -524,6 +563,8 @@ async function existingBehavior(){
       clearTimeout(timer);
       if(code!==0)no(Error('Smoke failed ('+(signal??code)+'): '+log.split(/\r?\n/).filter(x=>x.trim()).slice(-13).join(' ').slice(0,650)));
       else if(/storefront released fixture/.test(name)&&!/commercial HTTP: scoped Runner production and market/.test(log))no(Error('Could not confirm storefront smoke executed'));
+      else if(/real two-listing storefront/.test(name)&&!/POPULATED_MARKET_COMPARISON_LOCK_PASSED/.test(log))
+        no(Error('Could not confirm comparison, preview and authorized lock executed'));
       else ok(log.split(/\r?\n/).filter(l=>l.includes('PASS')||l.includes('commercial HTTP:')).slice(-2).join('; ')||'local fixture Chromium behavior passed');
     });
   }));

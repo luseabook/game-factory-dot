@@ -35,6 +35,8 @@ let searchEpoch=0,detailsEpoch=0,clipEpoch=0,activeListing=null,activeSelection=
 let catalogAbort=null,more=null,catalogTotal=0,ordersMore=null,orderCount=0,lockBusy=false,lockRequest=null;
 let currentPurchase=null,orderStep=null,stepBusy=false,stepFocus=null;
 const seen=new Set(),seenOrders=new Set();
+const compareSelection=new Map();
+let compareEpoch=0;
 
 const notice=(id,text='',kind='')=>{const box=$(id);box.textContent=text;box.dataset.kind=kind;};
 const el=(tag,value='',cls='')=>{
@@ -84,16 +86,65 @@ function cell(label,content,cls=''){
   if(label){const cap=el('span',label,'mobile-label');cap.setAttribute('aria-hidden','true');node.append(cap);}
   node.append(content);return node;
 }
-function listingRow(item){
-  const node=el('tr','','listing-row');node.dataset.listingId=item.id;node.setAttribute('role','row');
+function listingAnchor(item){
   const a=el('a','查看详情','text-action');const u=new URL(location.href);u.searchParams.set('listing',item.id);a.href=u.pathname+u.search+u.hash;
   a.setAttribute('aria-label','查看 '+item.codename+' 详情');
   a.addEventListener('click',event=>{
     if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
     event.preventDefault();restoreFocus=a;updateAddress({listing:item.id},{push:true});void showListing(item.id);
   });
+  return a;
+}
+function comparisonControls(){
+  const count=compareSelection.size;
+  $('compare-actions').hidden=!count;
+  $('show-comparison').disabled=count!==2;
+  notice('compare-selection',count===2?'已选两项挂牌。':count===1?'已选一项，再选择一项挂牌。':'');
+  for(const input of $('listing-grid').querySelectorAll('[data-compare]')){
+    input.checked=compareSelection.has(input.dataset.compare);
+    input.disabled=count===2&&!input.checked;
+  }
+}
+function closeComparison({focus=false}={}){
+  compareEpoch++;
+  $('listing-comparison').hidden=true;$('compare-grid').replaceChildren();notice('compare-state');
+  if(focus&&!$('show-comparison').disabled)$('show-comparison').focus();
+}
+async function showComparison(){
+  if(compareSelection.size!==2)return;
+  const seq=++compareEpoch,chosen=[...compareSelection.values()];
+  $('listing-comparison').hidden=false;$('compare-grid').replaceChildren();notice('compare-state','正在核对两项挂牌…');
+  $('compare-title').focus();
+  const entries=await Promise.allSettled(chosen.map(async selected=>{
+    const out=await catalogJson('/storefront/api/listings/'+encodeURIComponent(selected.id));
+    const item=readListing(out.listing);
+    if(item.id!==selected.id)throw Error('Another listing');
+    return item;
+  }));
+  if(seq!==compareEpoch)return;
+  const count=entries.filter(e=>e.status==='fulfilled').length;
+  $('compare-grid').replaceChildren(...entries.map((result,i)=>{
+    const item=result.status==='fulfilled'?result.value:null;
+    const card=el('article');card.append(el('h3',item?.codename??chosen[i].codename));
+    if(!item){card.append(el('p','当前无法核对这条挂牌。','line-status'));return card;}
+    const record=el('dl','','facts');facts(record,[['挂牌价格',fmt(item.priceMinor)],['授权 SKU','SKU '+item.sku],['授权披露',item.disclosure]]);
+    card.append(record,listingAnchor(item));return card;
+  }));
+  notice('compare-state',count===2?'已核对两项挂牌的公开信息。':'有挂牌已变化或暂时无法读取。未显示未经重新核对的条款。',count===2?'':'error');
+}
+function listingRow(item){
+  const node=el('tr','','listing-row');node.dataset.listingId=item.id;node.setAttribute('role','row');
+  const group=el('div','','listing-actions');
+  const label=el('label','','compare-choice'),toggle=el('input');toggle.type='checkbox';toggle.dataset.compare=item.id;
+  toggle.setAttribute('aria-label','对照 '+item.codename);label.append(toggle,el('span','对照'));
+  toggle.addEventListener('change',()=>{
+    if(toggle.checked&&compareSelection.size<2)compareSelection.set(item.id,{id:item.id,codename:item.codename});
+    else compareSelection.delete(item.id);
+    closeComparison();comparisonControls();
+  });
+  group.append(label,listingAnchor(item));
   node.append(rowHead(item.codename),cell('授权 SKU','SKU '+item.sku),cell('挂牌价格',fmt(item.priceMinor),'price'),
-    cell('授权披露',item.disclosure,'disclosure'),cell('',a));return node;
+    cell('授权披露',item.disclosure,'disclosure'),cell('',group));return node;
 }
 async function listCatalog(append=false){
   if(append&&!more)return;
@@ -112,6 +163,7 @@ async function listCatalog(append=false){
       seen.add(item.id);$('listing-grid').append(listingRow(item));catalogTotal++;
     }
     more=out.nextCursor;$('catalog-next').hidden=!more;$('listing-table').hidden=!catalogTotal;
+    comparisonControls();
     notice('catalog-state',catalogTotal?`已显示 ${catalogTotal} 条挂牌。`:more?'本页没有匹配的挂牌，可继续加载。':q||sku?
       '没有符合条件的公开挂牌。可以清除筛选或换个代号。':'当前没有公开挂牌。可以稍后重新搜索，或查看已有订单。');
   }catch(e){
@@ -124,6 +176,7 @@ async function listCatalog(append=false){
 
 function clearClip(){
   clipEpoch++;$('clip-image').hidden=true;$('clip-image').removeAttribute('src');$('load-clip').hidden=true;$('load-clip').disabled=false;
+  $('load-clip').textContent='播放公开预告';
   notice('clip-state','');
 }
 function canBuy(){return !!actor&&roles.has(actor.role);}
@@ -193,7 +246,8 @@ async function playClip(){
     const r=await fetch('/commercial/preview/clip?'+qs,{method:'GET',mode:'same-origin',credentials:'omit',redirect:'error',
       cache:'no-store',headers:{Accept:'image/apng'},signal:AbortSignal.timeout(12000)});
     if(seq!==clipEpoch)return;
-    if(r.status===404||r.status===403){notice('clip-state','这条挂牌没有可公开播放的预告。');return;}
+    if(r.status===404||r.status===403){$('clip-image').hidden=true;$('clip-image').removeAttribute('src');
+      $('load-clip').textContent='播放公开预告';notice('clip-state','这条挂牌没有可公开播放的预告。');return;}
     if(!r.ok||r.headers.get('content-type')!=='image/apng'||!r.body)throw Error('No validated APNG');
     const reader=r.body.getReader(),parts=[];let length=0;
     while(true){const {done,value}=await reader.read();if(done)break;length+=value.byteLength;
@@ -201,10 +255,10 @@ async function playClip(){
     const bytes=new Uint8Array(length);let offset=0;for(const part of parts){bytes.set(part,offset);offset+=part.length;}
     if(!allowedApng(bytes))throw Error('Invalid APNG');
     if(seq!==clipEpoch)return;
-    const image=$('clip-image');image.src='data:image/apng;base64,'+encodeBase64(bytes);
+    const image=$('clip-image');image.removeAttribute('src');image.src='data:image/apng;base64,'+encodeBase64(bytes);
     await image.decode();if(seq!==clipEpoch)return;
     image.hidden=false;
-    $('load-clip').hidden=true;notice('clip-state','正在播放获准公开的预告。');
+    $('load-clip').textContent='重播公开预告';notice('clip-state','已载入获准公开的预告。');
   }catch{if(seq===clipEpoch){$('clip-image').hidden=true;$('clip-image').removeAttribute('src');notice('clip-state','预告没有通过核对，未播放。','error');}}
   finally{if(seq===clipEpoch)$('load-clip').disabled=false;}
 }
@@ -377,6 +431,7 @@ async function lockOrder(){
     if(identity!==identityEpoch)return;
     const order=readPurchase(out?.purchase);
     if(order.listingId!==wanted||order.state!=='HELD')throw Error('Unconfirmed order receipt');
+    if(compareSelection.delete(wanted)){closeComparison();comparisonControls();}
     lockRequest=null;lockBusy=false;closeListing({force:true});
     $('market-orders').scrollIntoView();await listOrders();await viewPurchase(order.id);void listCatalog();
   }catch(e){
@@ -403,9 +458,13 @@ $('market-search').addEventListener('submit',e=>{e.preventDefault();
   updateAddress({q:safeText($('search-query').value,80).trim(),sku:$('search-sku').value},{push:true});void listCatalog();});
 $('clear-search').addEventListener('click',()=>{$('search-query').value='';$('search-sku').value='';updateAddress({q:null,sku:null},{push:true});void listCatalog();});
 $('catalog-next').addEventListener('click',()=>void listCatalog(true));
+$('show-comparison').addEventListener('click',()=>void showComparison());
+$('close-comparison').addEventListener('click',()=>closeComparison({focus:true}));
+$('clear-comparison').addEventListener('click',()=>{compareSelection.clear();closeComparison();comparisonControls();$('search-query').focus();});
 $('close-listing').addEventListener('click',()=>closeListing());detail.addEventListener('cancel',event=>{event.preventDefault();closeListing();});
 $('cancel-listing').addEventListener('click',()=>closeListing());
 $('load-clip').addEventListener('click',()=>void playClip());
+$('jump-to-lock').addEventListener('click',()=>{$('checkout-title').focus({preventScroll:true});$('checkout-title').scrollIntoView({block:'start'});});
 $('login-to-buy').addEventListener('click',()=>{signThenOpen=activeSelection;closeListing();$('market-orders').scrollIntoView();$('buyer-token').focus({preventScroll:true});});
 $('sign-in-form').addEventListener('submit',e=>{e.preventDefault();void signIn($('buyer-token').value);});
 $('sign-out').addEventListener('click',()=>{removeSession();notice('order-state','已退出买家身份。');$('buyer-token').focus();});

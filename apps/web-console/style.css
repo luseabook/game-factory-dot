@@ -97,9 +97,11 @@
   .pill.warn{color:var(--warn)}
   .pill.danger{color:var(--danger)}
   .overview-list,.timeline,.details-list,.draft-list ol{padding:0;list-style:none}
-  .project{display:grid;grid-template-columns:minmax(140px,1.3fr) minmax(100px,.75fr) minmax(84px,.51fr) auto;gap:12px;align-items:center;min-inline-size:0;padding-block:12px;border-block-end:1px solid var(--line)}
-  .project p,.project-meta{color:var(--quiet);font-size:13px}
-  .project h3,.project p,.project-meta,.event-detail,.detail-row dd{min-inline-size:0;overflow-wrap:anywhere}
+  .project{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.55fr) auto;gap:12px;align-items:center;min-inline-size:0;padding-block:12px;border-block-end:1px solid var(--line)}
+  .project p{color:var(--quiet);font-size:14px}
+  .project-title h3{margin-block-end:3px}
+  .project-next strong,.checkpoint-why strong,.checkpoint-next strong{color:var(--fg);font-weight:650}
+  .project-title,.project h3,.project p,.event-detail,.detail-row dd{min-inline-size:0;overflow-wrap:anywhere}
   .empty{min-inline-size:0;padding:16px 0;color:var(--quiet);overflow-wrap:anywhere}
   .notice{border:1px solid var(--edge);background:var(--surface);padding:12px 14px;border-radius:var(--radius);overflow-wrap:anywhere}
   .notice[data-kind=warning]{color:var(--warn)}
@@ -123,13 +125,18 @@
   .batch-area summary .pill{margin-inline-start:8px}
   .scored{inline-size:100%;border-collapse:collapse;text-align:start;margin-block-end:8px}
   .scored :is(th,td){padding:8px;border-block-end:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
-  .scored th{color:var(--quiet);font-weight:640;text-align:start}
-  .scored :is(th,td):nth-child(2),.scored :is(th,td):nth-child(3){text-align:end}
-  .scored th:first-child{inline-size:48%}
-  .scored tr:last-child td{border:0}
+  .scored thead th{color:var(--quiet);font-weight:640;text-align:start}
+  .scored tbody th{font-weight:650;text-align:start}
+  .scored .screen-number{text-align:end;white-space:nowrap}
+  .scored th:first-child{inline-size:34%}
+  .scored tbody tr:last-child :is(th,td){border:0}
+  .screen-outcome small,.batch-note{color:var(--quiet);margin-block-start:3px}
+  .batch-note{font-size:13px;margin-block-end:8px}
   .scored details{margin-block-start:4px;color:var(--quiet)}
   .scored details summary{min-block-size:44px}
   .scored details p+p{margin-block-start:4px}
+  .technical summary{color:var(--quiet)}
+  .technical pre{max-inline-size:100%;white-space:pre-wrap;overflow-wrap:anywhere;margin-block:4px 8px}
   .table-wrap{max-inline-size:100%;overflow:auto;overscroll-behavior:contain}
   .timeline li{display:grid;grid-template-columns:124px minmax(0,1fr);gap:12px;padding-block:12px;border-block-start:1px solid var(--line)}
   .timeline time{color:var(--quiet);font-size:13px}
@@ -150,6 +157,7 @@
   .detail-card:last-child{border-block-end:none}
   .detail-card h3{margin-block-end:4px}
   .detail-card>p{margin-block:8px;color:var(--quiet);overflow-wrap:anywhere}
+  .checkpoint>p{font-size:14px}
   .detail-card .button{margin-block-start:4px}
   .detail-card .details-list{margin-block-start:4px}
   .detail-row{display:grid;grid-template-columns:6em minmax(0,1fr);gap:12px;padding-block:4px}
@@ -201,8 +209,7 @@
     .intake-grid{grid-template-columns:minmax(0,1fr);gap:16px}
     .intake-preview{border-inline-start:0;border-block-start:1px solid var(--line);padding:12px 0 0}
     .project{grid-template-columns:minmax(0,1fr) auto;gap:6px 12px}
-    .project-status{grid-column:1;grid-row:2}
-    .project-meta{grid-row:2;grid-column:2;text-align:end}
+    .project-next{grid-column:1/-1;grid-row:2}
     .project .button{grid-row:1;grid-column:2}
     .timeline li{grid-template-columns:minmax(0,1fr);gap:4px}
     .stats dl{gap:4px 16px}

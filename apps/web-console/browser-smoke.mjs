@@ -17,7 +17,7 @@ const shot=async(page,name,fullPage=true)=>{
 };
 
 try {
-  factory=await startFactory();
+  factory=await startFactory({fixtures:true});
   browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
   const context=await browser.newContext({viewport:{width:1440,height:900},hasTouch:true});
   context.on('page',page=>page.on('pageerror',error=>errors.push(error.message)));
@@ -38,6 +38,14 @@ try {
   await page.locator('#demo').click();
   await page.locator('#draft-count').getByText('10 / 10',{exact:true}).waitFor();
   await page.locator('#submit-batch').click();
+  const screened=page.locator('#batches tbody tr').filter({hasText:'借风翻页'});
+  await screened.getByText('微操未达 16',{exact:true}).waitFor();
+  assert.equal(await screened.getByText('88',{exact:true}).count(),1,'high total does not bypass the micro threshold');
+  assert.equal(await screened.getByText('candidate-a',{exact:true}).isVisible(),false,'candidate id is not part of the default read');
+  await page.locator('#batches summary').filter({hasText:'批次编号与规则'}).click();
+  assert.match(await page.locator('#batches .technical dd').first().innerText(),/^[a-f0-9-]{36}$/,'full batch ID remains available');
+  await page.locator('#batches summary').filter({hasText:'批次编号与规则'}).click();
+  await page.locator('#projects .project-next').getByText('制作负责人',{exact:true}).waitFor();
   await page.locator('#projects [data-project]').click();
   await action('build').click();
   await action('probe').click();
@@ -61,7 +69,14 @@ try {
 
   await page.locator('#close-drawer').click();
   await page.locator('#refresh').click();
-  await page.locator('#projects [data-project]').click();
+  const projectOpener=page.locator('#projects [data-project]');
+  await projectOpener.waitFor();
+  const refreshReady=page.locator('#refresh:not(:disabled)');await refreshReady.waitFor();
+  // A successful confirmation refresh re-renders the queue with the drawer open,
+  // leaving the actual element that opened the modal detached.
+  const initialOpener=await projectOpener.elementHandle();
+  const projectId=await projectOpener.getAttribute('data-project');
+  await projectOpener.press('Enter');
   await action('continue').click();
   assert.equal(await page.locator('#reason').evaluate(el=>el===document.activeElement),true);
   await page.locator('#reason').press('Escape');
@@ -72,10 +87,29 @@ try {
   await page.locator('#confirm-decision').click();
   await page.locator('#confirmation').waitFor({state:'hidden'});
   await page.locator('#drawer').getByText('同意继续原型',{exact:true}).waitFor();
+  assert.equal(await initialOpener.evaluate(el=>el.isConnected),false,'the modal opener was replaced by a real refresh');
+  const build=(await factory.get('/api/state')).json.projects[0].build.sha256;
+  assert.ok(!(await page.locator('#drawer').innerText()).includes(build),'full SHA is not in the default drawer read');
+  await page.getByText('编号、构建与采证详情',{exact:true}).click();
+  assert.ok((await page.locator('#drawer details[data-detail="trace"]').innerText()).includes(build));
+  assert.equal(await page.getByText('查看原始对照 JSON',{exact:true}).locator('..').locator('pre').isVisible(),false);
+  await page.getByText('编号、构建与采证详情',{exact:true}).click();
   await shot(page,'factory-ui-evidence');
-  await page.locator('#close-drawer').press('Escape');
+  await page.evaluate(()=>{
+    const drawer=document.getElementById('drawer');
+    const observer=new MutationObserver(()=>{
+      if(drawer.open)return;
+      drawer.dataset.focusAtClose=document.activeElement?.dataset.project??'no-project-focus';
+      observer.disconnect();
+    });
+    observer.observe(drawer,{attributes:true,attributeFilter:['open']});
+  });
+  await page.locator('#close-drawer').focus();
+  await page.keyboard.press('Escape');
   await page.locator('#drawer').waitFor({state:'hidden'});
-  assert.equal(await page.locator('#projects [data-project]').evaluate(el=>el===document.activeElement),true);
+  await page.locator('#drawer[data-focus-at-close]').waitFor({state:'attached'});
+  assert.equal(await page.locator('#drawer').getAttribute('data-focus-at-close'),projectId,'restore focus as the drawer closes, not in a later queued event');
+  assert.equal(await projectOpener.evaluate(el=>el===document.activeElement),true);
   assert.equal(await page.locator('#events .timeline li:first-child strong').textContent(),'人工裁决已登记');
   await page.evaluate(()=>window.scrollTo(0,0));
   await shot(page,'factory-ui-console');
@@ -109,6 +143,9 @@ try {
   }
   await page.setViewportSize({width:390,height:844});
   const mobileMenu=page.locator('#workspace-menu');
+  // Chromium reports the new dimensions before the media-query change task
+  // collapses the menu. Wait for that real UI state before toggling it.
+  await page.locator('#workspace-menu:not([open])').waitFor();
   await mobileMenu.locator('summary').press('Enter');
   assert.equal(await mobileMenu.evaluate(el=>el.open),true);
   await mobileMenu.getByRole('link',{name:'提案与立项'}).press('Enter');
@@ -125,8 +162,39 @@ try {
   await page.locator('#events .timeline li:first-child details summary').click();
   assert.ok((await page.locator('#events .timeline li:first-child details dl').textContent()).includes(p.build.sha256),
     'structured receipt retains the complete digest');
+
+  // A second, explicitly disposable project exercises real server-side outcome
+  // distinctions without inventing comparison results for a missing collector.
+  const {candidates}=(await factory.get('/api/demo-candidates')).json;
+  const variant=structuredClone(candidates);
+  variant[2].scores={hook:23,micro:18,retention:23,feasibility:21};
+  const added=await factory.post('/api/batches',{candidates:variant});assert.equal(added.status,201);
+  const fixtureId=added.json.projectId,fixtureBase='/api/projects/'+fixtureId;
+  const fixtureBuild=await factory.post(fixtureBase+'/build',{revision:1});assert.equal(fixtureBuild.status,200);
+  const infrastructure=await factory.post(fixtureBase+'/probe',{revision:fixtureBuild.json.revision,fixture:'unavailable'});
+  assert.equal(infrastructure.json.state,'RETRY_INFRA');
+  await page.locator('#refresh').click();
+  const fixtureOpener=page.locator(`#projects [data-project="${fixtureId}"]`);
+  await fixtureOpener.press('Enter');
+  await page.getByText('采证未完成，属于环境故障，不计作候选质量失败。',{exact:false}).waitFor();
+  assert.equal(await action('probe').count(),1);
+  assert.equal(await page.locator('#drawer').getByText('TEST_COLLECTOR_UNAVAILABLE',{exact:true}).isVisible(),false);
+  await page.locator('#close-drawer').press('Enter');
+  const failed=await factory.post(fixtureBase+'/probe',{revision:infrastructure.json.revision,fixture:'quality-failure'});
+  assert.equal(failed.json.state,'GRAYBOX_FAILED');
+  await page.locator('#refresh').click();await page.locator(`#projects li:has([data-project="${fixtureId}"])`).getByText('灰盒未过',{exact:true}).waitFor();
+  await fixtureOpener.press('Enter');
+  await page.getByText('对照未满足通过条件，回执没有注明失败的情境。',{exact:false}).waitFor();
+  await page.getByText('本批已结束，不递补。要再测，另开批次。',{exact:false}).last().waitFor();
+  assert.equal(await action('probe').count(),0,'quality failure offers no retry or backfill');
+  await page.locator('#close-drawer').press('Enter');
+  const rankedBatch=page.locator(`#batches [data-batch="${added.json.id}"]`);
+  if(!await rankedBatch.evaluate(el=>el.open))await rankedBatch.locator(':scope > summary').click();
+  await rankedBatch.getByText('达标但未选中',{exact:true}).waitFor();
+  await rankedBatch.getByText('排名第 2，本批只锁定第 1 名。',{exact:true}).waitFor();
+  assert.deepEqual(errors,[]);
   console.log(JSON.stringify({status:'CONSOLE_FULL_FLOW_PASSED',build:p.build.sha256,playCount:p.playCount,viewports:viewports.length,themes:2,
-    keyboard:true,touchTargets:true,contrast:true,browser:browser.version()}));
+    keyboard:true,refreshedDrawerFocus:true,plainScreeningReasons:true,qualityVsInfrastructure:true,touchTargets:true,contrast:true,browser:browser.version()}));
 } finally {
   await browser?.close();
   await factory?.stop();

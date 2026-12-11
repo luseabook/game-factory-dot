@@ -32,11 +32,13 @@
 
   <div class="shell">
     <aside class="sidebar" id="main-sidebar" data-nav-open="false">
-      <a class="brand" href="#projects" aria-label="Game Factory 商业控制台"><span class="brand-mark"><svg aria-hidden="true"><use href="#i-mark"/></svg></span><span><strong>Game Factory</strong><small>商业控制台</small></span></a>
+      <a class="brand" href="#home" aria-label="Game Factory 商业工作台"><span class="brand-mark"><svg aria-hidden="true"><use href="#i-mark"/></svg></span><span><strong>Game Factory</strong><small>商业工作台</small></span></a>
       <button id="menu-toggle" type="button" class="button ghost" aria-controls="nav" aria-expanded="false">工作台目录</button>
+      <a id="guest-storefront" href="/storefront/" class="button ghost" hidden>买家商城</a>
       <nav id="nav" aria-label="工作台目录">
+        <a href="#home" data-pane="home" aria-current="page"><svg aria-hidden="true"><use href="#i-production"/></svg>首页</a>
         <span class="nav-caption">制作</span>
-        <a href="#projects" data-pane="projects" aria-current="page"><svg aria-hidden="true"><use href="#i-production"/></svg>项目流程</a>
+        <a href="#projects" data-pane="projects"><svg aria-hidden="true"><use href="#i-production"/></svg>项目流程</a>
         <a href="#production" data-pane="production"><svg aria-hidden="true"><use href="#i-production"/></svg>生产</a>
         <a href="#blueprint" data-pane="blueprint"><svg aria-hidden="true"><use href="#i-blueprint"/></svg>蓝图与产物</a>
         <a href="#qa" data-pane="qa"><svg aria-hidden="true"><use href="#i-shield"/></svg>实包采证</a>
@@ -86,6 +88,7 @@
             <div class="heading"><div><p id="pane-kicker" class="eyebrow" hidden></p><h1 id="pane-title" tabindex="-1"></h1><p id="pane-caption"></p></div><button id="reload-pane" class="button" type="button"><svg aria-hidden="true"><use href="#i-refresh"/></svg>读取最新记录</button></div>
             <div id="pane-notice" class="scope"></div>
             <div id="project-return" class="scope action-context" hidden><button id="back-to-project" type="button" class="button">返回项目流程</button><span id="project-context-text" class="quiet"></span></div>
+            <section id="workspace-home" hidden></section>
             <section id="project-workflow" hidden></section>
             <section id="tenant-workspace" hidden></section>
             <p id="tenant-unavailable" class="notice" hidden></p>

@@ -16,7 +16,7 @@
     <header class="page-head"><h1 id="market-title">游戏交易市集</h1><p>浏览公开挂牌。验证买家身份后，可锁单并查看订单。</p></header>
 
     <section class="catalog section" id="market-catalog" aria-labelledby="catalog-title" tabindex="-1">
-      <header class="section-head"><h2 id="catalog-title">挂牌目录</h2><p>只显示当前允许公开浏览的挂牌。</p></header>
+      <header class="section-head"><h2 id="catalog-title">挂牌目录</h2><p>可勾选两项，对照公开的价格和授权披露。</p></header>
       <form id="market-search" class="search" autocomplete="off" role="search">
         <div class="field search-field"><label for="search-query">搜索挂牌</label><input id="search-query" type="search" placeholder="挂牌代号" maxlength="80"></div>
         <div class="field"><label for="search-sku">授权 SKU</label><select id="search-sku"><option value="">全部</option><option value="A">SKU A</option><option value="B">SKU B</option></select></div>
@@ -28,6 +28,16 @@
         <tbody id="listing-grid" role="rowgroup"></tbody>
       </table>
       <div class="catalog-actions"><button type="button" id="catalog-next" class="button plain" hidden>加载更多挂牌</button></div>
+      <div class="catalog-actions compare-actions" id="compare-actions" hidden>
+        <button type="button" id="show-comparison" class="button plain" disabled>对照两项挂牌</button>
+        <button type="button" id="clear-comparison" class="text-action">清除对照</button>
+        <p id="compare-selection" class="line-status" role="status" aria-live="polite"></p>
+      </div>
+      <section id="listing-comparison" class="comparison" aria-labelledby="compare-title" hidden>
+        <header class="section-head"><h3 id="compare-title" tabindex="-1">挂牌对照</h3><button type="button" id="close-comparison" class="button plain">收起对照</button></header>
+        <p class="line-status">对照仅包含当前公开的价格、SKU 和授权披露；SKU 不等于独家授权。具体许可仍以获准合同为准。</p>
+        <p id="compare-state" class="line-status" role="status" aria-live="polite"></p><div id="compare-grid" class="compare-grid" role="group" aria-label="两项挂牌公开信息"></div>
+      </section>
     </section>
 
     <section class="orders section" id="market-orders" aria-labelledby="orders-title">
@@ -57,8 +67,9 @@
       <p id="listing-state" class="line-status" role="status" aria-live="polite"></p>
       <div id="listing-body" hidden>
         <dl id="listing-facts" class="facts"></dl>
+        <button id="jump-to-lock" type="button" class="text-action">查看锁单条件</button>
         <section id="public-clip" class="preview" aria-labelledby="clip-title"><h3 id="clip-title">公开预告</h3><p id="clip-state" class="line-status">正在核对公开预告…</p><button id="load-clip" class="button plain" type="button" hidden>播放公开预告</button><img id="clip-image" alt="挂牌获准公开的游戏预告" width="854" height="480" hidden></section>
-        <section class="checkout" aria-labelledby="checkout-title"><h3 id="checkout-title">申请锁单</h3><p id="checkout-gate" class="line-status"></p>
+        <section class="checkout" aria-labelledby="checkout-title"><h3 id="checkout-title" tabindex="-1">申请锁单</h3><p id="checkout-gate" class="line-status"></p>
           <button id="login-to-buy" type="button" class="button plain" hidden>前往验证身份</button>
           <form id="lock-form" autocomplete="off" hidden>
             <div class="field"><label for="buyer-proof">买方资格凭据编号</label><input id="buyer-proof" type="text" maxlength="160" required spellcheck="false" autocapitalize="off" aria-describedby="proof-help"><p id="proof-help">使用此环境已签发的凭据编号，请不要粘贴合同、令牌或付款资料。</p></div>

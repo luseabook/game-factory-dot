@@ -83,7 +83,7 @@ try{
   const seen=[],errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   page.on('request',r=>{if(r.url().endsWith('/commercial/api'))seen.push(r.postDataJSON()?.action);});
-  await page.goto(origin+'/commercial/#projects');
+  await page.goto(origin+'/commercial/');
   await page.getByLabel('租户访问令牌',{exact:true}).fill(actors.jury.token);
   await page.locator('#login-button').click();
   const ui=page.locator('#project-workflow');
@@ -117,7 +117,26 @@ try{
     await page.setViewportSize({width:390,height:844});
     await page.evaluate(()=>{document.documentElement.dataset.theme='light';});
   }
-  await ui.waitFor();
+  const home=page.locator('#workspace-home');
+  await home.waitFor();
+  const continueProject=home.locator('[data-home-work] [data-home-project="'+p.id+'"]');
+  await continueProject.waitFor();
+  assert.match(await home.locator('[data-home-work]').innerText(),/终评/,'reviewer sees the actual next checkpoint');
+  assert.ok((await continueProject.boundingBox())?.height>=44,'the project action is touch friendly');
+  const homeCapture=process.env.FACTORY_HOME_SCREENSHOT;
+  if(homeCapture){
+    const {dirname}=await import('node:path');
+    await mkdir(dirname(homeCapture),{recursive:true});
+    await page.setViewportSize({width:1440,height:900});
+    await page.screenshot({path:homeCapture,animations:'disabled'});
+    await page.setViewportSize({width:390,height:844});
+  }
+  await continueProject.click();
+  assert.ok(!page.url().includes(p.id),'private project identifiers must not enter the URL');
+  await ui.locator('[data-wf-title]').waitFor();
+  assert.equal(await ui.locator('[aria-current=step] strong').innerText(),'终评');
+  assert.equal(await ui.getByLabel('查看版本').inputValue(),p.versionId);
+  assert.ok(!seen.some(x=>['production.quality','autoqa.submit','production.decide'].includes(x)));
   await ui.getByLabel('筛选项目').fill('abcdefgh-no-match');
   await ui.getByText('没有匹配的项目。').waitFor();
   await ui.getByLabel('筛选项目').fill('');
@@ -156,6 +175,7 @@ try{
   assert.equal(seen.filter(a=>['production.quality','autoqa.submit','production.decide'].includes(a)).length,writes);
   await page.locator('#logout').click();
   await page.getByLabel('租户访问令牌',{exact:true}).fill(actors.other.token);await page.locator('#login-button').click();
+  await page.locator('#authenticated').waitFor();
   await go('projects');
   await ui.getByText('此租户尚没有可查看的生产项目。').waitFor();
   assert.equal(await ui.locator('.wf-gallery img').count(),0);
