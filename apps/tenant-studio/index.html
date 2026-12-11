@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer">
+  <title>Game Factory · 游戏工作室</title>
+  <link rel="stylesheet" href="/studio/studio.css">
+  <script type="module" src="/studio/studio.mjs"></script>
+</head>
+<body>
+  <a href="#studio-main" class="skip">跳到主要内容</a>
+  <header class="studio-header">
+    <div class="shell studio-topline">
+      <a class="brand" href="/studio/" aria-label="Game Factory 游戏工作室">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3 28 10v12l-12 7L4 22V10l12-7Z"/><path d="m4 10 12 7 12-7M16 17v12M10 7l12 7v7"/></svg>
+        <span><strong>Game Factory</strong><small>游戏工作室</small></span>
+      </a>
+      <nav id="studio-nav" aria-label="工作室" hidden>
+        <button type="button" data-studio-pane="games" aria-current="page">我的游戏</button>
+        <button type="button" data-studio-pane="delivery">交付</button>
+        <button type="button" data-studio-pane="settings">设置</button>
+      </nav>
+      <div class="top-actions">
+        <span id="studio-tenant-name" class="tenant-name" hidden></span>
+      </div>
+    </div>
+  </header>
+
+  <main id="studio-main" class="shell studio-main" tabindex="-1">
+    <p id="studio-status" class="status" role="status" aria-live="polite" hidden></p>
+    <section id="studio-initial" class="intro-card" aria-labelledby="initial-title">
+      <h1 id="initial-title">游戏工作室</h1>
+      <p id="studio-initial-message">正在确认工作室会话…</p>
+      <button type="button" id="studio-session-retry" class="secondary" hidden>重新检查会话</button>
+    </section>
+    <section id="studio-login" class="login" aria-labelledby="login-title" hidden>
+      <div class="login-intro">
+        <p class="kicker">游戏工作室</p>
+        <h1 id="login-title" tabindex="-1">从一种玩法开始</h1>
+        <p>选一个模板，改成自己的版本，再请工作室成员试玩。草稿只在你的工作室内可见，不会对外发布。</p>
+        <ol class="login-steps">
+          <li>选玩法</li><li>生成私有版本</li><li>试玩和反馈</li>
+        </ol>
+      </div>
+      <form id="studio-login-form" autocomplete="off" class="sheet" aria-labelledby="login-form-title">
+        <h2 id="login-form-title">接受工作室邀请</h2>
+        <p id="studio-link-invite" class="field-help" hidden>已从邀请链接读取邀请码。请确认由你接受；邀请码已从地址栏移除。</p>
+        <label for="studio-invite">一次性邀请码</label>
+        <input name="inviteCode" id="studio-invite" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="256" aria-describedby="studio-invite-help">
+        <p id="studio-invite-help" class="field-help">请输入由工作室管理员发给你的邀请。没有邀请码时，请联系邀请方。</p>
+        <p id="studio-login-error" class="field-error" role="status" hidden></p>
+        <button class="primary" type="submit" id="studio-login-submit">接受邀请</button>
+      </form>
+    </section>
+
+    <div id="studio-workspace" hidden>
+      <section id="studio-create" class="pane" aria-labelledby="studio-create-title" hidden>
+        <button type="button" data-studio-go="games" class="quiet-button pane-back">返回我的游戏</button>
+        <header class="pane-header">
+          <div><h1 id="studio-create-title" tabindex="-1">创建游戏</h1><p>先选玩法，再生成只有当前工作室可见的草稿。</p></div>
+          <ol class="stage-line" aria-label="创建步骤"><li aria-current="step" data-studio-step="pick">选玩法</li><li data-studio-step="tune">填写草稿</li><li data-studio-step="play">进入试玩</li></ol>
+        </header>
+        <div class="create-grid">
+          <section class="template-area" aria-labelledby="studio-template-title">
+            <h2 id="studio-template-title">玩法模板</h2>
+            <details id="studio-idea" class="idea-search">
+              <summary>用一句话找模板</summary>
+              <form id="studio-idea-form" autocomplete="off">
+                <label for="studio-idea-text">你想玩什么样的游戏？</label>
+                <input id="studio-idea-text" maxlength="160" required aria-describedby="studio-idea-help">
+                <p id="studio-idea-help" class="field-help">只在此页匹配下方现有玩法，不把这句话发送给服务器。</p>
+                <button class="secondary" type="submit">找合适的模板</button>
+              </form>
+              <div id="studio-idea-result" class="field-help" role="status"></div>
+            </details>
+            <p id="studio-template-state" class="field-help" role="status">等待读取模板。</p>
+            <button id="studio-template-retry" type="button" class="secondary" hidden>重新读取模板</button>
+            <ul id="studio-template-list" class="template-list"></ul>
+          </section>
+          <section id="studio-config" class="config" aria-labelledby="studio-config-title" hidden>
+            <header>
+              <p class="kicker">草稿设置</p>
+              <h2 id="studio-config-title" tabindex="-1"></h2>
+              <p id="studio-config-desc" class="field-help"></p>
+            </header>
+            <form id="studio-generate-form" autocomplete="off">
+              <label for="studio-name">游戏名</label>
+              <input id="studio-name" name="title" maxlength="40" required aria-describedby="studio-name-help">
+              <p id="studio-name-help" class="field-help">限 40 字。使用文字、数字、空格或「·、。-」，只用于这个工作室的草稿。</p>
+              <div id="studio-tuning" hidden>
+                <label for="studio-difficulty">难度</label>
+                <select id="studio-difficulty" name="difficulty"><option value="easy">轻松</option><option value="normal">标准</option><option value="hard">挑战</option></select>
+                <label for="studio-theme">游戏主题</label>
+                <select id="studio-theme" name="theme"><option value="light">日光</option><option value="dark">夜色</option><option value="ocean">潮汐</option></select>
+              </div>
+              <p id="studio-generate-error" class="field-error" role="status" hidden></p>
+              <button id="studio-generate" class="primary" type="submit">做出可玩的第一版</button>
+            </form>
+          </section>
+          <section id="studio-config-empty" class="config config-empty" aria-labelledby="studio-config-empty-title">
+            <h2 id="studio-config-empty-title">先选择一个模板</h2>
+            <p>这里会显示该玩法的草稿设置。选择不会创建项目。</p>
+          </section>
+        </div>
+        <section id="studio-template-preview" class="preview-media" aria-labelledby="studio-preview-title" hidden>
+          <div class="row-title"><h2 id="studio-preview-title" tabindex="-1">模板试玩</h2><button type="button" class="secondary" id="studio-close-template">结束试玩</button></div>
+          <p class="field-help">这里试玩的是原模板，不会创建草稿，也不会收集项目反馈。</p>
+          <p id="studio-preview-state" class="field-help" role="status"></p>
+          <div id="studio-template-frame-host" class="game-viewport"></div>
+        </section>
+      </section>
+
+      <section id="studio-games" class="pane" aria-labelledby="studio-games-title">
+        <header class="pane-header">
+          <div><h1 id="studio-games-title" tabindex="-1">我的游戏</h1><p>从这里继续试玩与查看反馈。只显示当前工作室的私有草稿。</p></div>
+          <div class="small-actions"><button type="button" id="studio-reload-games" class="secondary">刷新</button><button type="button" data-studio-go="create" class="primary" id="studio-new-game" hidden>创建游戏</button></div>
+        </header>
+        <p id="studio-games-state" class="field-help" role="status"></p>
+        <div id="studio-games-empty" class="first-game" hidden>
+          <h2>这里还没有游戏</h2><p>先选一种玩法，起个名字，就可以和工作室成员一起试玩。</p>
+          <div class="small-actions"><button type="button" data-studio-go="create" class="primary" id="studio-first-game">做我的第一个游戏</button><button type="button" class="secondary" id="studio-example" hidden>先玩一个示例</button></div>
+        </div>
+        <ul id="studio-games-list" class="record-list"></ul>
+      </section>
+
+      <section id="studio-draft" class="pane" aria-labelledby="studio-draft-title" hidden>
+        <button id="studio-back-games" type="button" class="quiet-button">返回我的游戏</button>
+        <header class="pane-header">
+          <div><p class="kicker">私有游戏草稿</p><h1 id="studio-draft-title" tabindex="-1"></h1><p id="studio-draft-meta"></p></div>
+          <button type="button" class="secondary" id="studio-reload-draft">刷新记录</button>
+        </header>
+        <p id="studio-draft-state" role="status" class="field-help"></p>
+        <div id="studio-draft-content" class="draft-grid" hidden>
+          <section class="draft-play" aria-labelledby="studio-play-title">
+            <div class="row-title"><h2 id="studio-play-title">试玩当前版本</h2><button type="button" class="primary" id="studio-play">开始试玩</button></div>
+            <p id="studio-player-state" class="field-help" role="status"></p>
+            <div id="studio-frame-host" class="game-viewport" hidden></div>
+            <button type="button" class="secondary" id="studio-stop-play" hidden>结束试玩</button>
+          </section>
+          <section class="draft-feedback" aria-labelledby="studio-feedback-title">
+            <h2 id="studio-feedback-title">试玩反馈</h2>
+            <p id="studio-feedback-version" class="field-help"></p>
+            <form id="studio-feedback" autocomplete="off">
+              <label for="studio-feedback-text">建议</label>
+              <textarea id="studio-feedback-text" name="comment" maxlength="1000" rows="3" required aria-describedby="studio-feedback-help"></textarea>
+              <p id="studio-feedback-help" class="field-help">例如哪一步难懂，或哪一段想再玩。不要填写凭据或个人资料。</p>
+              <details class="feedback-options"><summary>可选：补充整体感受</summary>
+                <label for="studio-feedback-rating">整体感受</label><select id="studio-feedback-rating" name="rating">
+                  <option value="" selected>不额外评价</option><option value="1">很不顺手</option><option value="2">有明显问题</option><option value="3">基本顺手</option><option value="4">玩得顺手</option><option value="5">想再玩一次</option>
+                </select>
+              </details>
+              <p id="studio-feedback-error" class="field-error" role="status" hidden></p>
+              <button id="studio-feedback-submit" type="submit" class="secondary">保存版本反馈</button>
+            </form>
+            <h3>已保存的反馈</h3>
+            <p id="studio-feedback-none" class="field-help">此版本还没有反馈。</p>
+            <ol id="studio-feedback-list" class="record-list feedback-list"></ol>
+          </section>
+        </div>
+      </section>
+
+      <section id="studio-delivery" class="pane" aria-labelledby="studio-delivery-title" hidden>
+        <header class="pane-header"><div><h1 id="studio-delivery-title" tabindex="-1">交付</h1><p>查看工作室内可以交给成员试玩的草稿。</p></div><button id="studio-reload-delivery" type="button" class="secondary">刷新</button></header>
+        <div class="delivery-scope"><h2>当前仅提供私有试玩</h2><p>草稿的生成与反馈不代表可下载、可转让或已发布。这里不发公开链接，不提交平台审核，也不收款。</p></div>
+        <p id="studio-delivery-state" class="field-help" role="status"></p>
+        <ul id="studio-delivery-list" class="record-list"></ul>
+      </section>
+
+      <section id="studio-settings" class="pane" aria-labelledby="studio-settings-title" hidden>
+        <header class="pane-header"><div><h1 id="studio-settings-title" tabindex="-1">工作室设置</h1><p>核对当前登录身份和服务端会话。工作室访问权限须由管理员核验。</p></div></header>
+        <section class="settings-section" aria-labelledby="studio-settings-account">
+          <h2 id="studio-settings-account">当前会话</h2>
+          <dl id="studio-session-facts" class="facts"></dl>
+          <p class="field-help">退出后，要重新进入，请联系工作室管理员获取新的访问邀请。</p>
+          <div class="small-actions"><button class="secondary" id="studio-signout" type="button">退出工作室</button></div>
+        </section>
+        <section class="settings-section" aria-labelledby="studio-settings-appearance">
+          <div class="row-title"><div><h2 id="studio-settings-appearance">显示模式</h2><p class="field-help">只影响此页面，不改变游戏的主题。</p></div><button id="studio-color-mode" type="button" class="secondary" aria-pressed="false">切换深色</button></div>
+        </section>
+        <section class="settings-section" aria-labelledby="studio-settings-pro"><h2 id="studio-settings-pro">专业工作台</h2><p class="field-help">用于生产审核和运营管理。它使用单独的访问权限。</p><a class="quiet-button" href="/commercial/">打开专业工作台</a></section>
+      </section>
+    </div>
+  </main>
+
+  <footer class="shell studio-footer">Game Factory <span>· 私有草稿与试玩</span></footer>
+</body>
+</html>

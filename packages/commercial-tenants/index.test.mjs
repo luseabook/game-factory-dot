@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {install,authenticate,handle,enroll,isManagedTenant,isManagedAuthorization,isActiveRecipient} from './index.mjs';
+import {install,authenticate,handle,enroll,enrollMembership,getActiveMembership,isManagedTenant,isManagedAuthorization,isActiveRecipient} from './index.mjs';
 
 const day=86_400_000, now=1_800_000_000_000;
 const newCode=()=>`gfr_${randomBytes(32).toString('base64url')}`;
@@ -24,6 +24,7 @@ function harness(t,settings={}){
   const auth=(credential,at=now)=>authenticate(db,'Bearer '+credential,at,config);
   return {db,code,otherCode,collisionCode,config,auth,reserved,tx,
     open:(supplied=code,at=now,extra={})=>tx(()=>enroll(base(at),{inviteCode:supplied,...extra})),
+    openMembership:(supplied=code,options,at=now)=>tx(()=>enrollMembership(base(at),{inviteCode:supplied},options)),
     run:(credential,action,body={},at=now)=>tx(()=>handle({...base(at),actor:auth(credential,at)},'tenants.'+action,body))};
 }
 
@@ -126,4 +127,26 @@ test('an independently operator-vetted recovery is opt-in, single-use and cannot
   const restored=token(f.open(recovery));
   assert.equal(f.auth(original),null);assert.equal(f.auth(priorPending),null);
   assert.equal(f.auth(restored).role,'owner');assert.throws(()=>f.open(recovery),fails('TENANT_INVITE_UNAVAILABLE'));
+});
+
+test('scoped Studio enrollment does not issue professional access and an ineligible invitation is not consumed',t=>{
+  const f=harness(t,{allowOwnerRecovery:true});
+  const owner=token(f.open());
+  const original=f.run(owner,'invite',{userId:'studio-buyer',role:'buyer'});
+  const studioOptions={allowOwnerRecovery:false,acceptRole:role=>role!=='buyer'};
+  assert.throws(()=>f.openMembership(original.inviteCode,studioOptions),fails('TENANT_INVITE_UNAVAILABLE'));
+  assert.equal(f.run(owner,'list').invitations[0].state,'PENDING');
+  assert.equal(f.open(original.inviteCode).actor.role,'buyer','same code still works solely on the commercial lane');
+  const reviewer=f.run(owner,'invite',{userId:'note-reviewer',role:'reviewer'});
+  const m=f.openMembership(reviewer.inviteCode,studioOptions);
+  assert.deepEqual(m.actor,{tenantId:'studio-one',userId:'note-reviewer',role:'reviewer'});
+  assert.equal(m.memberEpoch,1);
+  assert.equal(Object.hasOwn(m,'credential'),false);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM gf_tenant_access WHERE user_id=?').get(m.actor.userId).n,0);
+  assert.deepEqual(getActiveMembership(f.db,'studio-one','note-reviewer'),m);
+  const recovery=newCode();
+  f.config.recoveries=[{recoveryId:'pro-only',tenantId:'studio-one',userId:'founder-one',codeSha256:sha(recovery),validUntil:now+day,approved:true}];
+  assert.throws(()=>f.openMembership(recovery,studioOptions),fails('TENANT_INVITE_UNAVAILABLE'));
+  assert.equal(f.auth(owner).role,'owner');
+  assert.equal(f.open(recovery).actor.role,'owner','professional-only recovery remains available and unchanged');
 });

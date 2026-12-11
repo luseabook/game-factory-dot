@@ -99,7 +99,12 @@ function issueAccess(db,m,now,parent=null){
 function newMember(db,tenant,user,role,now){
   return db.prepare("INSERT INTO gf_tenant_members VALUES(?,?,?,'ACTIVE',1,1,?,?) RETURNING *").get(tenant,user,role,now,now);
 }
-function enrolled(db,m,now){return {actor:actorView(m),tenant:tenantView(workspace(db,m.tenant)),credential:issueAccess(db,m,now)};}
+/** Internal auth boundary: resolves live managed membership and its revocation epoch. */
+export function getActiveMembership(db,tenantId,userId){
+  if(!id(tenantId)||!id(userId))return null;
+  const m=member(db,tenantId,userId),t=workspace(db,tenantId);
+  return m?.state==='ACTIVE'&&t?{actor:actorView(m),tenant:tenantView(t),memberEpoch:m.epoch}:null;
+}
 function verifyOperatorCode(config,digest,now){
   const workspaces=Array.isArray(config.workspaces)&&config.workspaces.length<=2000?config.workspaces:[];
   const recoveries=config.allowOwnerRecovery===true&&Array.isArray(config.recoveries)&&config.recoveries.length<=2000?config.recoveries:[];
@@ -112,8 +117,8 @@ function verifyOperatorCode(config,digest,now){
     (x.kind==='OWNER_RECOVERY'||title(x.workspaceName))?x:null;
 }
 
-/** HTTP enrollment uses a small no-store POST, caller-provided immediate transaction and ingress rate limit. */
-export function enroll(ctx,b){
+/** Trusted wrapper only. Invitation consumption does not inherently issue a commercial credential. */
+export function enrollMembership(ctx,b,{allowOwnerRecovery=true,acceptRole=()=>true}={}){
   const {db,now,tenants:config,fail}=ctx;
   if(!enabled(config))fail('TENANT_ENROLLMENT_DISABLED','受控开户尚未开放。',404);
   const deny=()=>fail('TENANT_INVITE_UNAVAILABLE','邀请无效、已使用、已过期或已撤销。',403);
@@ -122,6 +127,8 @@ export function enroll(ctx,b){
   if(code.startsWith('gfr_')){
     const x=verifyOperatorCode(config,digest,now);
     if(!x||db.prepare('SELECT 1 FROM gf_tenant_certificate_use WHERE id=? OR token_sha=?').get(x.ref,digest))return deny();
+    if(x.kind==='OWNER_RECOVERY'&&!allowOwnerRecovery)return deny();
+    if(acceptRole('owner')!==true)return deny();
     let m;
     if(x.kind==='WORKSPACE'){
       if(workspace(db,x.tenantId)||typeof ctx.isReservedTenant!=='function'||ctx.isReservedTenant(x.tenantId)!==false)return deny();
@@ -135,18 +142,26 @@ export function enroll(ctx,b){
     }
     db.prepare('INSERT INTO gf_tenant_certificate_use VALUES(?,?,?,?,?,?)').run(x.ref,x.tenantId,x.userId,x.kind,now,digest);
     emit(db,x.tenantId,'operator-approved',x.kind==='WORKSPACE'?'WORKSPACE_OPENED':'OWNER_ACCESS_RECOVERED',x.userId,now);
-    return enrolled(db,m,now);
+    return getActiveMembership(db,m.tenant,m.user_id);
   }
   if(!code.startsWith('gfi_'))return deny();
   const invitation=db.prepare("SELECT * FROM gf_tenant_invites WHERE code_sha=? AND state='PENDING' AND expires>?").get(digest,now);
-  if(!invitation||invitation.role==='owner'&&config.allowOwnerDelegation!==true||member(db,invitation.tenant,invitation.target))return deny();
+  if(!invitation||invitation.role==='owner'&&config.allowOwnerDelegation!==true||member(db,invitation.tenant,invitation.target)||
+     acceptRole(invitation.role)!==true)return deny();
   if(db.prepare('SELECT count(*) AS n FROM gf_tenant_members WHERE tenant=?').get(invitation.tenant).n>=200)return deny();
   const issuer=member(db,invitation.tenant,invitation.issuer);
   if(issuer?.state!=='ACTIVE'||issuer.role!=='owner')return deny();
   if(db.prepare("UPDATE gf_tenant_invites SET state='USED',closed_at=? WHERE id=? AND state='PENDING' AND expires>?").run(now,invitation.id,now).changes!==1)return deny();
   const m=newMember(db,invitation.tenant,invitation.target,invitation.role,now);
   emit(db,invitation.tenant,invitation.target,'INVITE_ACCEPTED',invitation.id,now);
-  return enrolled(db,m,now);
+  return getActiveMembership(db,m.tenant,m.user_id);
+}
+
+/** Existing commercial HTTP enrollment alone issues a commercial credential. */
+export function enroll(ctx,b){
+  const {actor,tenant}=enrollMembership(ctx,b);
+  const credential=issueAccess(ctx.db,member(ctx.db,actor.tenantId,actor.userId),ctx.now);
+  return {actor,tenant,credential};
 }
 
 function current(ctx,action){

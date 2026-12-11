@@ -55,6 +55,10 @@ jobs:
           printf 'FACTORY_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
       - name: Run browser-enabled tests, PCM checks and HTTP acceptance
         run: npm test
+      - name: Exercise first-time tenant from invitation through playable draft and feedback
+        run: npm run test:studio-browser
+      - name: Play all three curated templates in phone-width sandbox frames
+        run: node packages/studio-templates/browser-smoke.mjs
       - name: Check UI standard across five viewports and themes
         run: npm run test:ui-standard
       - name: Verify signed H5 touch layouts

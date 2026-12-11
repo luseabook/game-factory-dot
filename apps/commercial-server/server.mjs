@@ -23,6 +23,7 @@ import * as isolation from '../../packages/commercial-isolation/index.mjs';
 import * as buyerpreview from '../../packages/commercial-buyer-preview/index.mjs';
 import * as storefront from '../../packages/commercial-storefront/index.mjs';
 import * as tenants from '../../packages/commercial-tenants/index.mjs';
+import * as studio from '../../packages/commercial-studio/index.mjs';
 import * as ops from '../../packages/commercial-ops/index.mjs';
 import {createOidcVerifier} from '../../packages/commercial-isolation/identity.mjs';
 import {canon,marketContext} from './authority.mjs';
@@ -46,6 +47,8 @@ const managedConfig=authority.tenants&&typeof authority.tenants==='object'
   ? {...authority.tenants,workspaces:(Array.isArray(authority.tenants.workspaces)?authority.tenants.workspaces:[])
       .filter(x=>x&&!legacyTenantIds.has(x.tenantId))}
   : {};
+const studioConfig={enabled:authority.studioEnabled===true,accessLinks:authority.studioAccessLinks};
+const studioEnabled=studio.enabled(studioConfig,managedConfig);
 const authenticate=header=>{
   if(tenants.isManagedAuthorization(header)){
     const actor=tenants.authenticate(db,header,Date.now(),managedConfig);
@@ -67,6 +70,7 @@ for(const pkg of [base,production,runner,delivery,market,gateway,blueprints,stre
 installStripeBindings(db);
 installInstitutionBindings(db);
 tenants.install(db);
+studio.install(db);
 storefront.install(db);
 ops.install?.(db);
 const stripeWebhook=process.env.FACTORY_STRIPE_WEBHOOK_ENABLED==='operator-reviewed'?configuredStripe(authority):null;
@@ -429,11 +433,99 @@ function isReservedTenant(id){
     !!db.prepare('SELECT 1 FROM '+table+' WHERE '+column+'=? LIMIT 1').get(id));
 }
 const crossOrigin=req=>req.headers.origin&&![target,'http://localhost:'+port].includes(req.headers.origin);
+const studioAssets=new Set(['index.html','studio.css','studio.mjs']);
+const studioPermissions='camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+function studioStatic(res,filename){
+  if(!studioAssets.has(filename))return json(res,404,{error:{code:'NOT_FOUND',message:'未找到'}});
+  let bytes;
+  try{bytes=readFileSync(resolve(root,'apps/tenant-studio',filename));}
+  catch(e){if(e.code==='ENOENT')return json(res,404,{error:{code:'NOT_FOUND',message:'未找到'}});throw e;}
+  const mime=filename.endsWith('.html')?'text/html; charset=utf-8':filename.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8';
+  res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
+    'Permissions-Policy':studioPermissions,'Cross-Origin-Resource-Policy':'same-origin',
+    'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"});
+  return res.end(bytes);
+}
+function studioFrame(res,value){
+  res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
+    'Referrer-Policy':'no-referrer','Permissions-Policy':studioPermissions,'Content-Security-Policy':value.contentSecurityPolicy});
+  return res.end(value.bytes);
+}
+async function studioBody(req){
+  const rawType=String(req.headers['content-type']||'').split(';')[0].trim().toLowerCase();
+  if(rawType!=='application/json')fail('STUDIO_BAD_INPUT','需要小型 JSON 表单。',422);
+  if(Number(req.headers['content-length']||0)>4096)fail('TOO_LARGE','工作室表单超过限制。',413);
+  const chunks=[];let size=0;
+  for await(const part of req){size+=part.length;if(size>4096)fail('TOO_LARGE','工作室表单超过限制。',413);chunks.push(part);}
+  try{const raw=parse(Buffer.concat(chunks).toString('utf8'));if(raw===null||typeof raw!=='object'||Array.isArray(raw))throw Error('Expected object');return raw;}
+  catch{fail('STUDIO_BAD_INPUT','无法读取工作室表单。',422);}
+}
+async function studioRequest(req,res,u){
+  if(!studioEnabled)fail('NOT_FOUND','此环境尚未开放入门工作室。',404);
+  const p=u.pathname,method=req.method;
+  if(method==='GET'&&p==='/studio'){res.writeHead(302,{Location:'/studio/','Cache-Control':'no-store'});return res.end();}
+  if(method==='GET'&&(p==='/studio/'||p==='/studio/index.html')){
+    if(u.search){res.writeHead(303,{Location:'/studio/','Cache-Control':'no-store','Referrer-Policy':'no-referrer'});return res.end();}
+    return studioStatic(res,'index.html');
+  }
+  if(method==='GET'&&/^\/studio\/[a-z.]+$/u.test(p))return studioStatic(res,p.slice('/studio/'.length));
+  if(!p.startsWith('/studio/api/')||!['GET','POST','DELETE'].includes(method))fail('NOT_FOUND','未找到',404);
+  if(u.search)fail('STUDIO_BAD_INPUT','工作室接口不接收查询参数。',422);
+  if(req.headers.authorization)fail('STUDIO_SESSION_REQUIRED','请使用工作室的独立会话。',401);
+  const requestOrigin='http://'+req.headers.host, fetchSite=req.headers['sec-fetch-site'];
+  if(req.headers.origin&&req.headers.origin!==requestOrigin||fetchSite&&fetchSite!=='same-origin'&&fetchSite!=='none'||
+     method!=='GET'&&(req.headers.origin!==requestOrigin||fetchSite&&fetchSite!=='same-origin'))
+    fail('FORBIDDEN','不接受跨来源的工作室操作。',403);
+  const ctx=()=>({db,now:Date.now(),studio:studioConfig,tenants:managedConfig,fail,isReservedTenant,isLegacyTenant:id=>legacyTenantIds.has(id)});
+  const value=studio.readCookie(req.headers.cookie);
+  res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+  if(p==='/studio/api/session'){
+    if(method==='GET')return json(res,200,begin(()=>studio.getSession(ctx(),value),{write:false}));
+    if(method==='POST'){
+      limitEnrollment(req,Date.now());
+      const b=await studioBody(req),out=begin(()=>studio.createSession(ctx(),b,value));
+      res.setHeader('Set-Cookie',studio.cookie(out.sessionValue));
+      return json(res,201,out.data);
+    }
+    if(req.headers['transfer-encoding']||Number(req.headers['content-length']||0)>0)fail('STUDIO_BAD_INPUT','退出请求不需要正文。',422);
+    const out=begin(()=>studio.signOut(ctx(),value));
+    res.setHeader('Set-Cookie',studio.cookie());return json(res,200,out);
+  }
+  if(method==='GET'&&p==='/studio/api/templates')return json(res,200,begin(()=>studio.handle(ctx(),value,'templates'),{write:false}));
+  const preset=/^\/studio\/api\/templates\/([a-z-]{1,30})\/play$/u.exec(p);
+  if(method==='GET'&&preset){
+    const frame=begin(()=>studio.handle(ctx(),value,'templatePlay',{id:preset[1]}),{write:false});
+    return studioFrame(res,frame);
+  }
+  if(p==='/studio/api/drafts'){
+    if(method==='GET')return json(res,200,begin(()=>studio.handle(ctx(),value,'list'),{write:false}));
+    if(method==='POST'){
+      const b=await studioBody(req),key=req.headers['idempotency-key'];
+      return json(res,201,begin(()=>studio.handle(ctx(),value,'create',{body:b,key})));
+    }
+  }
+  const draft=/^\/studio\/api\/drafts\/([a-f0-9-]{36})(?:\/(play|feedback))?$/u.exec(p);
+  if(draft){
+    const [,id,extra]=draft;
+    if(method==='GET'&&!extra)return json(res,200,begin(()=>studio.handle(ctx(),value,'detail',{id}),{write:false}));
+    if(method==='GET'&&extra==='play'){
+      const frame=begin(()=>studio.handle(ctx(),value,'play',{id}),{write:false});
+      return studioFrame(res,frame);
+    }
+    if(method==='POST'&&extra==='feedback'){
+      const b=await studioBody(req),key=req.headers['idempotency-key'];
+      return json(res,201,begin(()=>studio.handle(ctx(),value,'feedback',{id,body:b,key})));
+    }
+  }
+  fail('NOT_FOUND','未找到',404);
+}
 const server=http.createServer(async(req,res)=>{
   try{
     if(![at+':'+port,'localhost:'+port].includes(req.headers.host))fail('FORBIDDEN','本地工作台不可公开访问',403);
     const u=new URL(req.url,target);
-    if(req.method==='GET'&&['/','/commercial'].includes(u.pathname)){res.writeHead(302,{Location:'/commercial/'});return res.end();}
+    if(req.method==='GET'&&['/','/commercial'].includes(u.pathname)){
+      res.writeHead(302,{Location:u.pathname==='/'&&studioEnabled?'/studio/':'/commercial/'});return res.end();}
+    if(u.pathname==='/studio'||u.pathname.startsWith('/studio/'))return await studioRequest(req,res,u);
     if(req.method==='GET'&&u.pathname==='/commercial/health')return json(res,200,{ok:true,stage:'COMMERCIAL_STAGING',
       capabilities:{tenantAuth:true,production:true,blueprint:!!signingKey,stream:true,release:releaseAuthority.enabled,art:true,billing:true,billingCredit:authority.creditEnabled===true,materials:true,runner:true,byok:!!vaultKey,delivery:true,market:marketAdapter.enabled,providerReceipts:marketAdapter.enabled,institutionSettlement:marketAdapter.enabled&&!!institutionWebhook,externalSandbox:authority.isolationEnabled===true&&Array.isArray(authority.isolationPools)&&authority.isolationPools.length>0,oidc:!!authority.oidc?.issuers?.length,productionContent:true,autoqa:true,autoQaAudioRequired:authority.requireAutoQaAudio===true,assembly:!!signingKey,buyerPreview:authority.buyerPreviewEnabled===true,storefront:storefrontEnabled,tenantEnrollment:tenants.enabled(managedConfig),liveModel:false,modelGatewayConfigured:!!vaultKey&&Array.isArray(authority.routes)&&authority.routes.length>0,livePayment:false,productionDeployment:false}});
     if(req.method==='GET'&&u.pathname==='/commercial/')return sendStatic(res,'index.html');
