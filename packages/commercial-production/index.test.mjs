@@ -18,12 +18,13 @@ function h(){
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys=ON");
   install(db);
-  let latest, verified, blueprintResolver, autoQaReport, repairResolver, requireAutoQaEvidence=false;
+  let latest, verified, blueprintResolver, autoQaReport, campaignReport, repairResolver, requireAutoQaEvidence=false;
   function command(role,userId,action,body={},tenantId="tenant-one",bind=true) {
     const ctx={db,actor:{tenantId,userId,role},now:time,
       fail(code,message,status){throw new ProductionError(code,message,status)},
       resolveRunnerResult(id){ return id === "job-1" ? verified : null; },
       requireAutoQaEvidence,resolveAutoQaReport(id){return autoQaReport?.runId===id?autoQaReport:null;},
+      resolveCampaignReport(id){return campaignReport?.runId===id?campaignReport:null;},
       ...(blueprintResolver ? {resolveBlueprintArtifact:blueprintResolver} : {}),
       ...(repairResolver ? {resolveTrustedRepair:repairResolver} : {})};
     const inputs = latest && bind ?
@@ -40,6 +41,7 @@ function h(){
     db,command,setVerified(v){verified=v;},latest(){return latest;},
     setBlueprintResolver(fn){blueprintResolver=fn;},
     setAutoQa(value){requireAutoQaEvidence=true;autoQaReport=value;},
+    setCampaignQa(value){campaignReport=value;},
     setRepairResolver(fn){repairResolver=fn;},
     start(candidates=demoCandidates()) {
       return command("owner","first-owner","production.intake",{batchId:"batch-1",coderId:"coder",candidates});
@@ -429,4 +431,69 @@ test("technical capture requires independent review and cannot roll its verified
     failing("PRODUCTION_REPAIR_SEEDS_CHANGED"));
   const locked=lockBlueprintLedger(f,{sourceDigest:repairedSource,seeds});
   assert.deepEqual(locked.version.ledger.seeds,seeds);
+});
+
+test('a three-level signed campaign cannot use single-level, incomplete or foreign QA, and does not self-approve',()=>{
+  const f=h();f.start();
+  const campaign={schemaVersion:1,adMode:'none',sha256:sourceDigest,levels:['first','middle','final'].map(id=>({id,blueprintSha256:sha(id)}))};
+  f.setBlueprintResolver(()=>safeBlueprint(f,{campaign:{...campaign,levels:campaign.levels.slice(0,2)}}));
+  assert.throws(()=>noteBlueprint(f),failing('PRODUCTION_BLUEPRINT_UNVERIFIED'));
+  const compiled=safeBlueprint(f,{campaign});
+  f.setBlueprintResolver(()=>compiled);
+  noteBlueprint(f);f.gray({...proofFixture(),artifactSha256:compiled.buildSha256});
+  const ledger=lockBlueprintLedger(f).version.ledger;
+  f.setBlueprintResolver(()=>({...compiled,campaign:undefined}));
+  assert.throws(()=>finishBlueprint(f),failing('PRODUCTION_EVIDENCE_MISMATCH'));
+  f.setBlueprintResolver(()=>compiled);finishBlueprint(f);
+  const p=f.latest();
+  assert.equal(p.campaignSha256,sourceDigest);assert.deepEqual(p.campaign,campaign);
+  const gates=Object.fromEntries(qualityGatesFor(ledger).map(key=>[key,{pass:true,evidenceSha256:sha(key)}]));
+  const fields={assessment:scored({gates}),rulesetId,buildSha256:p.buildSha256};
+  const report={runId:'verified-campaign',scope:'CHROMIUM_SYNTHETIC_CAMPAIGN',status:'PASS_FOR_REVIEW',
+    adjudication:'INDEPENDENT_REVIEW_REQUIRED',sourceDigest,evidenceSha256:sha('campaign evidence digest'),
+    receiptSha256:sha('campaign receipt digest'),failureCodes:[],
+    binding:{tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,projectId:p.id,versionId:p.versionId,
+      artifactId:p.artifactId,buildSha256:p.buildSha256,rulesetId},
+    metrics:{idleWins:0,firstRewardMs:[90,100,110],skillNetProgress:[6,7,8],randomNetProgress:[2,3,2]},
+    levelEvidenceSha256:campaign.levels.map(x=>sha('evidence for '+x.id))};
+  assert.throws(()=>evaluate(f,{...fields,autoQaRunId:'legacy'}),failing('PRODUCTION_CAMPAIGN_QA_REQUIRED'));
+  assert.throws(()=>evaluate(f,fields),failing('PRODUCTION_CAMPAIGN_QA_REQUIRED'));
+  const review={...fields,campaignRunId:report.runId};
+  f.setCampaignQa({...report,binding:{...report.binding,artifactId:'old-package'}});
+  assert.throws(()=>evaluate(f,review),failing('PRODUCTION_CAMPAIGN_QA_MISMATCH'));
+  f.setCampaignQa({...report,levelEvidenceSha256:[report.levelEvidenceSha256[0],report.levelEvidenceSha256[0],report.levelEvidenceSha256[2]]});
+  assert.throws(()=>evaluate(f,review),failing('PRODUCTION_CAMPAIGN_QA_INCOMPLETE'));
+  f.setCampaignQa(report);
+  assert.throws(()=>evaluate(f,review),failing('PRODUCTION_CAMPAIGN_AUDIO_REQUIRED'));
+  report.audio={status:'PASS',scope:'RENDERED_DIGITAL_LOOPBACK_ONLY',location:'CAMPAIGN_LAUNCH_LEVEL',levelId:campaign.levels[1].id};
+  report.audioHashes=['reference','reward','nonreward','idle','muted'].map(id=>({path:'audio-'+id+'.s16le',sha256:sha(id),bytes:64000}));
+  assert.throws(()=>evaluate(f,review),failing('PRODUCTION_CAMPAIGN_AUDIO_REQUIRED'));
+  report.audio.levelId=campaign.levels[0].id;
+  assert.throws(()=>f.command('reviewer','producer','production.quality',review),failing('PRODUCTION_INDEPENDENCE_REQUIRED'));
+  const out=evaluate(f,review);
+  assert.equal(out.project.state,'WAITING_PLAYTEST');assert.equal(out.project.approvalId,null);
+  assert.deepEqual(out.version.quality.campaignQa.levelEvidenceSha256,report.levelEvidenceSha256);
+  assert.deepEqual(out.version.quality.assessment.metrics.skillNetProgress,report.metrics.skillNetProgress);
+  f.decide('REWORK');
+  f.command('owner','first-owner','production.start_rework',{changeNote:'Continue same campaign with three strong levels'});
+  f.setBlueprintResolver(()=>safeBlueprint(f));
+  assert.throws(()=>noteBlueprint(f),failing('PRODUCTION_CAMPAIGN_REQUIRED'));
+});
+
+test('a genuine campaign quality failure cannot be overwritten by a high reviewer score',()=>{
+  const f=h();f.start();
+  const campaign={schemaVersion:1,adMode:'none',sha256:sourceDigest,levels:['one','two','three'].map(id=>({id,blueprintSha256:sha(id)}))};
+  const artifact=safeBlueprint(f,{campaign});f.setBlueprintResolver(()=>artifact);
+  noteBlueprint(f);f.gray({...proofFixture(),artifactSha256:artifact.buildSha256});
+  const ledger=lockBlueprintLedger(f).version.ledger;finishBlueprint(f);
+  const p=f.latest(),runId='genuine-rework';
+  f.setCampaignQa({runId,status:'REWORK_RECOMMENDED',scope:'CHROMIUM_SYNTHETIC_CAMPAIGN',adjudication:'INDEPENDENT_REVIEW_REQUIRED',
+    binding:{tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,projectId:p.id,versionId:p.versionId,artifactId:p.artifactId,buildSha256:p.buildSha256,rulesetId},
+    sourceDigest,evidenceSha256:sha('campaign evidence'),receiptSha256:sha('signed fail'),failureCodes:['AUDIO_NO_REWARD'],
+    metrics:{idleWins:0,firstRewardMs:[90,100,110],skillNetProgress:[6,7,8],randomNetProgress:[2,3,2]},
+    levelEvidenceSha256:['one','two','three'].map(x=>sha('evidence '+x))});
+  const gates=Object.fromEntries(qualityGatesFor(ledger).map(key=>[key,{pass:true,evidenceSha256:sha(key)}]));
+  const out=evaluate(f,{assessment:scored({gates}),rulesetId,buildSha256:p.buildSha256,campaignRunId:runId});
+  assert.equal(out.project.state,'REWORK_REQUIRED');
+  assert.ok(out.version.quality.assessment.failures.includes('campaign_audio_no_reward'));
 });

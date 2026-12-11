@@ -18,7 +18,7 @@ export class BlueprintError extends Error {
   }
 }
 
-function exactKeys(value, fields, path) {
+export function exactKeys(value, fields, path) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)
       || ![null,Object.prototype].includes(Object.getPrototypeOf(value))) {
     throw new BlueprintError('INVALID_BLUEPRINT', path+' must be a JSON object.');
@@ -41,7 +41,7 @@ function bounded(value, min, max, name) {
   }
   return value;
 }
-const checkSeed = seed => bounded(seed,0,0xffffffff,'seed');
+export const checkSeed = seed => bounded(seed,0,0xffffffff,'seed');
 
 function crateGrid(value) {
   if (!Array.isArray(value)||value.length<5||value.length>9||typeof value[0]!=='string'||value[0].length<5||value[0].length>9) {
@@ -122,7 +122,7 @@ function crateBoard(rules) {
   }
   return {width:rules.grid[0].length,height:rules.grid.length,player,walls,goals,crates};
 }
-function crateOffer(state) {
+export function crateOffer(state) {
   return Object.fromEntries(blueprintActions['crate-push'].map(action=>{
     const [dx,dy]=directions[action];
     const x=state.player%state.width+dx,y=Math.floor(state.player/state.width)+dy;
@@ -133,13 +133,13 @@ function crateOffer(state) {
     return [action,{next,push,extra,blocked,docks:!blocked&&push&&state.goals.includes(extra)}];
   }));
 }
-function crateCount(state) {return state.crates.filter(x=>state.goals.includes(x)).length;}
-function crateScore(state) {
+export function crateCount(state) {return state.crates.filter(x=>state.goals.includes(x)).length;}
+export function crateScore(state) {
   const distanceTo=(a,b)=>Math.abs(a%state.width-b%state.width)+Math.abs(Math.floor(a/state.width)-Math.floor(b/state.width));
   const distance=state.crates.reduce((sum,crate)=>sum+Math.min(...state.goals.map(goal=>distanceTo(crate,goal))),0);
   return crateCount(state)*100 + Math.max(0,60-distance);
 }
-function memorySequence(blueprint,seed,round) {
+export function memorySequence(blueprint,seed,round) {
   const {initialLength,colors}=blueprint.rules;
   return Array.from({length:initialLength+round-1},(_,i)=>
     colorActions[mix(seed,round*19+i,0x44ae)%colors]);
@@ -148,7 +148,7 @@ function memoryLimit(rules) {
   return rules.rounds*(rules.initialLength+1)+(rules.rounds*(rules.rounds-1))/2+rules.maxMistakes;
 }
 
-function initial(blueprint, seed) {
+export function initial(blueprint, seed) {
   const {family,rules}=blueprint;
   if(family==='crate-push') {
     const state={family,seed,turn:0,turnLimit:rules.moveLimit,stage:'playing',completed:false,won:false,...crateBoard(rules)};
@@ -166,12 +166,13 @@ function initial(blueprint, seed) {
     offer:offer(blueprint,seed,0),...objective};
 }
 
-function applyInput(blueprint,state,action) {
+export function applyInput(blueprint,state,action,protectedMove=false) {
   const {family,rules}=blueprint;
   const turn=state.turn+1;
   if (family==='crate-push') {
     const movement=state.offer[action];
     let update;
+    if (movement.blocked&&protectedMove)return {...state,action,outcome:'shielded-wall'};
     if (movement.blocked) update={outcome:'crate-blocked'};
     else if(movement.push) update={player:movement.next,crates:state.crates.map(x=>x===movement.next?movement.extra:x).sort((a,b)=>a-b),
       outcome:movement.docks?'crate-docked':'crate-pushed'};
@@ -191,6 +192,7 @@ function applyInput(blueprint,state,action) {
     const sequence=memorySequence(blueprint,state.seed,state.round);
     const correct=action===sequence[state.cursor], cursor=state.cursor+Number(correct);
     const completedRound=cursor===sequence.length, won=completedRound&&state.round===state.target;
+    if(!correct&&protectedMove)return {...state,action,outcome:'shielded-recall',offer:{length:sequence.length}};
     const mistakesLeft=state.mistakesLeft-Number(!correct), completed=won||mistakesLeft===0;
     const newRound=state.round+Number(completedRound&&!completed),remembered=state.remembered+Number(correct);
     const preview=completedRound&&!completed;
@@ -204,8 +206,8 @@ function applyInput(blueprint,state,action) {
     const dx={left:-1,stay:0,right:1}[action];
     const lane=Math.max(0,Math.min(rules.lanes-1,state.lane+dx));
     const hit=lane===state.offer.hazard, picked=lane===state.offer.collect;
-    const lives=state.lives-Number(hit), collected=state.collected+Number(picked);
-    outcome=hit?'collision':picked?'collected':lane===state.lane&&dx!==0?'edge':'clear';
+    const lives=state.lives-Number(hit&&!protectedMove), collected=state.collected+Number(picked);
+    outcome=hit?(protectedMove?'shielded-collision':'collision'):picked?'collected':lane===state.lane&&dx!==0?'edge':'clear';
     score=collected*100+lives;
     completed=turn===state.turnLimit || lives===0;
     won=completed && lives>0 && collected>=state.target;
@@ -213,8 +215,9 @@ function applyInput(blueprint,state,action) {
   } else {
     const cost=action==='direct'?state.offer.directCost:state.offer.detourCost;
     const affordable=state.energy>=cost;
-    const delivery=affordable && (action==='detour'||!state.offer.blocked);
-    outcome=!affordable?'low-energy':delivery?'delivered':'blocked';
+    const shielded=affordable&&protectedMove&&state.offer.blocked&&action==='direct';
+    const delivery=affordable && (action==='detour'||!state.offer.blocked||shielded);
+    outcome=!affordable?'low-energy':shielded?'shielded-delivery':delivery?'delivered':'blocked';
     const energy=Math.min(rules.maxEnergy,state.energy-(affordable?cost:0)+state.offer.recharge);
     const delivered=state.delivered+Number(delivery);
     score=delivered*100+energy;

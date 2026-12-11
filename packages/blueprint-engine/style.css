@@ -39,3 +39,16 @@ footer{margin-top:10px}
 .seed-control output{grid-column:1/-1}
 #board-coordinate-detail{margin-bottom:9px;color:var(--muted);font-size:.76rem}
 #board-coordinate-detail summary{cursor:pointer;min-height:27px}
+
+.campaign-panel{margin-top:12px;padding:9px 12px;border:1px solid var(--line);border-radius:9px;background:#102b2c;font-size:.82rem}
+.campaign-line{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px}
+#campaign-currency{color:var(--accent);font-variant-numeric:tabular-nums}
+#campaign-growth,#campaign-event,#campaign-settlement{color:var(--muted);font-size:.78rem}
+#campaign-event:empty,#campaign-save-note:empty{display:none}
+.campaign-tools{margin-top:7px}
+.campaign-tools button{color:var(--accent);background:#102b2c}
+#campaign-next,#campaign-replay{color:var(--ink);background:var(--accent);margin-top:9px}
+#campaign-summary{margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+#campaign-summary h2{font-size:1.1rem;margin:0}
+#campaign-summary>.targets{margin-top:7px}
+.campaign-tools button:disabled{opacity:.54;cursor:not-allowed}

@@ -12,7 +12,7 @@ import {spawn} from 'node:child_process';
 import {hash} from '../packages/commercial-platform/index.mjs';
 import {demoCandidates} from '../packages/greenlight/index.mjs';
 import {qualityGatesFor} from '../packages/commercial-production/index.mjs';
-import {blueprintExamples,simulateBlueprint,verifyArtifact} from '../packages/blueprint-engine/index.mjs';
+import {blueprintExamples,campaignExample,simulateBlueprint,verifyArtifact} from '../packages/blueprint-engine/index.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const require=createRequire(import.meta.url);
@@ -21,7 +21,9 @@ async function port(){
   const result=server.address().port;await new Promise(resolve=>server.close(resolve));return result;
 }
 
-test('non-demo proposal to signed playable build, contextual probe, independent review and audited export',{timeout:25000},async t=>{
+for(const isCampaign of [false,true])test(
+  isCampaign?'HTTP: one frozen plan binds a whole signed campaign and rejects wrong or single-level capture':
+    'non-demo proposal to signed playable build, contextual probe, independent review and audited export',{timeout:25000},async t=>{
   const d=await mkdtemp(join(tmpdir(),'gf-blueprint-'));
   const actors=Object.fromEntries([['owner','owner','studio'],['author','operator','studio'],['reviewer','reviewer','studio'],['jury','reviewer','studio'],['reader','operator','studio'],['other','owner','other']].map(([userId,role,tenantId])=>[userId,{userId,role,tenantId,token:randomBytes(32).toString('base64url')}]));
   const identities=join(d,'identities.json'),signFile=join(d,'build-signing.pem');
@@ -43,15 +45,16 @@ test('non-demo proposal to signed playable build, contextual probe, independent 
   let {project}=await post('owner','production.intake',{batchId:'non-demo-batch',candidates,coderId:'author'});
   assert.equal(project.candidateId,'new-parcel-proposal');
   const bind=()=>({projectId:project.id,versionId:project.versionId,revision:project.revision});
-  const bp={...blueprintExamples['route-choice'],id:'night-parcels',title:'夜间投递线',seed:197};
+  const spec=isCampaign?campaignExample():null;
+  const bp=spec?.levels[0].blueprint??{...blueprintExamples['route-choice'],id:'night-parcels',title:'夜间投递线',seed:197};
   await post('author','blueprint.register',{...bind(),blueprint:{...bp,script:'not data'}},422,'BLUEPRINT_INVALID');
-  const {plan}=await post('author','content.register',{...bind(),plan:{schemaVersion:1,candidateId:project.candidateId,title:bp.title,
+  const {plan}=await post('author','content.register',{...bind(),plan:{schemaVersion:1,candidateId:project.candidateId,title:spec?.title??bp.title,
     family:bp.family,objective:'控制能量，将包裹送达接收站',decisionHypothesis:'路线判断能影响投递成功率',
-    levels:[{levelId:'night-route',objective:'选取不碰障碍物的路线',blueprint:bp}]}});
+    levels:spec?spec.levels.map(({id,blueprint})=>({levelId:id,objective:'选取不碰障碍物的路线',blueprint})):[{levelId:'night-route',objective:'选取不碰障碍物的路线',blueprint:bp}]}});
   await post('other','content.get',{projectId:project.id,planId:plan.id},404);
-  const {artifact}=await post('author','blueprint.register',{...bind(),contentPlanId:plan.id,levelId:'night-route'});
+  const {artifact}=await post('author','blueprint.register',{...bind(),contentPlanId:plan.id,...(isCampaign?{campaign:true}:{levelId:'night-route'})});
   assert.equal(artifact.provenance.sourceContent.planId,plan.id);
-  assert.equal(artifact.manifest.title,bp.title);assert.ok(!Object.hasOwn(artifact,'files'));
+  assert.equal(artifact.manifest.title,spec?.title??bp.title);assert.ok(!Object.hasOwn(artifact,'files'));
   await post('other','blueprint.get',{projectId:project.id,artifactId:artifact.id},404,'NOT_FOUND');
   const linked=await post('author','production.register_blueprint',{...bind(),artifactId:artifact.id});
   project=linked.project;
@@ -70,6 +73,21 @@ test('non-demo proposal to signed playable build, contextual probe, independent 
     reason:'合成终评夹具；不是目标玩家、商用授权或平台验收',scores:{depth:25,juice:21,flow:17,visual:23},
     gates:Object.fromEntries(qualityGatesFor({...ledger,qualityScope:'INTERNAL_H5'}).map(key=>[key,{pass:true,evidenceSha256:hash(key)}])),
     metrics:{idleWins:0,firstRewardSeconds:8,skillNetProgress:[2,3,4],randomNetProgress:[1,1,1]}};
+  if(isCampaign){
+    assert.equal(project.campaignSha256,artifact.manifest.campaign.sha256);
+    const bounds={...bind(),buildSha256:artifact.buildSha256,artifactId:artifact.id,rulesetId:artifact.rulesetId};
+    await post('author','autoqa.create',bounds,409,'AUTOQA_EVIDENCE_UNBOUND');
+    await post('jury','production.quality',{...bounds,assessment},409);
+    await post('other','campaign.create',bounds,404);
+    const {run}=await post('author','campaign.create',bounds);
+    assert.deepEqual(run.plan.levels.map(({id,seed})=>({id,seed})),spec.levels.map(({id,blueprint})=>({id,seed:blueprint.seed})));
+    assert.equal(run.plan.sourceDigest,artifact.manifest.campaign.sha256);
+    await post('other','campaign.get',{projectId:project.id,runId:run.id},404);
+    await post('author','campaign.submit',{projectId:project.id,runId:run.id,receipt:{}},422,'CAMPAIGN_CAPTURE_UNVERIFIED');
+    const again=await post('author','campaign.create',bounds);
+    assert.equal(again.run.id,run.id);
+    return;
+  }
   ({project}=await post('jury','production.quality',{...bind(),buildSha256:artifact.buildSha256,rulesetId:artifact.rulesetId,assessment}));
   const decision={...bind(),qualityId:project.qualityId,buildSha256:artifact.buildSha256,rulesetId:artifact.rulesetId,reason:'内部集成测试'};
   await post('owner','production.decide',{...decision,decision:'LISTING'},409);

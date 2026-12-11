@@ -21,6 +21,16 @@ function canonical(x){
   if(x&&[Object.prototype,null].includes(Object.getPrototypeOf(x)))return Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])]));
   throw Error('ASSEMBLY_INVALID_JSON');
 }
+/** Signed campaign metadata is copied, never re-sourced from the client. */
+export function checkedCampaign(campaign){
+  if(!campaign||Object.keys(campaign).sort().join(',')!=='adMode,levels,schemaVersion,sha256'||
+      campaign.schemaVersion!==1||campaign.adMode!=='none'||!hex(campaign.sha256)||
+      !Array.isArray(campaign.levels)||campaign.levels.length<3||campaign.levels.length>6||
+      new Set(campaign.levels.map(v=>v?.id)).size!==campaign.levels.length||
+      campaign.levels.some(v=>!v||Object.keys(v).sort().join(',')!=='blueprintSha256,id'||!key(v.id)||!hex(v.blueprintSha256)))
+    throw err('ASSEMBLY_BLUEPRINT_UNVERIFIED');
+  return campaign;
+}
 const err=(code)=>Object.assign(Error(code),{code});
 const nonNumber=x=>!Number.isSafeInteger(x)||x<1;
 const encodeHtml=x=>String(x).replace(/[&<>"']/gu,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
@@ -41,6 +51,7 @@ export function unwrapBlueprint(envelope,verificationKey,expectedBuild){
     const files=Object.fromEntries(baseNames.map(n=>[n,binary(value.files[n],512*1024)]));
     const bundle={manifest:value.manifest,signature:value.signature,files};
     if(!verifyArtifact(bundle,{verificationKey}))throw Error();
+    if(value.manifest.campaign!==undefined)checkedCampaign(value.manifest.campaign);
     return {...bundle,envelopeSha256:envelope.sha256};
   }catch{throw err('ASSEMBLY_BLUEPRINT_UNVERIFIED');}
 }
@@ -207,6 +218,10 @@ export function verifyAssemblyArtifact({manifest:m,signature:s,files},{verificat
       new Set(m.coverage.map(v=>v.path)).size!==m.coverage.length)return false;
     if(m.coverage.some(v=>!slots.includes(v.slot)||!media.test(v.path)||
       !fm.some(e=>e.path===v.path&&e.sha256===v.sha256)))return false;
+    if(m.campaign!==undefined){
+      const ids=checkedCampaign(m.campaign).levels.map(x=>x.id);
+      if(!key(m.rulesetId)||m.coverage.some(v=>!Array.isArray(v.appliesToLevelIds)||canon(v.appliesToLevelIds)!==canon(ids)))return false;
+    }else if(m.rulesetId!==undefined||m.coverage.some(v=>Object.hasOwn(v,'appliesToLevelIds')))return false;
     const sig=Buffer.from(s.value,'base64url');
     return sig.length===64&&sig.toString('base64url')===s.value&&verify(null,message(m),pub,sig);
   }catch{return false;}
@@ -217,6 +232,7 @@ export function compose(base,licensed,recipe,bindingSha256){
   const selected=planArt(licensed,recipe);
   const files=installVisibleArt(base,selected);
   const fm=fileManifest(files);
+  const campaign=base.manifest.campaign===undefined?null:checkedCampaign(base.manifest.campaign);
   const manifest={
     format:FORMAT,entrypoint:'index.html',scope:'INTERNAL_ASSEMBLY_NEEDS_NEW_REVIEW',bindingSha256,
     baseBuildSha256:base.manifest.buildSha256,blueprintEnvelopeSha256:base.envelopeSha256,
@@ -224,7 +240,9 @@ export function compose(base,licensed,recipe,bindingSha256){
     coverage:selected.map(q=>({
       slot:q.slot,path:q.path,sha256:q.image.item.sha256,width:q.image.item.width,height:q.image.item.height,
       licenseId:q.image.item.rights.licenseId,nineSlice:q.sliced,
+      ...(campaign?{appliesToLevelIds:campaign.levels.map(({id})=>id)}:{}),
     })),
+    ...(campaign?{campaign,rulesetId:base.manifest.rulesetId}:{}),
   };
   return {manifest,files};
 }

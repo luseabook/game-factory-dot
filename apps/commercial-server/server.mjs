@@ -17,6 +17,7 @@ import * as art from '../../packages/commercial-art/index.mjs';
 import * as content from '../../packages/commercial-content/index.mjs';
 import * as autoqa from '../../packages/commercial-autoqa/index.mjs';
 import * as repair from '../../packages/commercial-repair/index.mjs';
+import * as campaign from '../../packages/commercial-campaign/index.mjs';
 import * as assembly from '../../packages/commercial-assembly/index.mjs';
 import * as isolation from '../../packages/commercial-isolation/index.mjs';
 import * as buyerpreview from '../../packages/commercial-buyer-preview/index.mjs';
@@ -44,7 +45,7 @@ const dbPath=path('FACTORY_COMMERCIAL_DB','.factory/commercial.sqlite');
 mkdirSync(dirname(dbPath),{recursive:true,mode:0o700});
 const db=new DatabaseSync(dbPath);
 db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=4000;');
-for(const pkg of [base,production,runner,delivery,market,gateway,blueprints,stream,release,art,content,autoqa,repair,assembly,isolation,buyerpreview])pkg.install(db);
+for(const pkg of [base,production,runner,delivery,market,gateway,blueprints,stream,release,art,content,autoqa,campaign,repair,assembly,isolation,buyerpreview])pkg.install(db);
 installStripeBindings(db);
 installInstitutionBindings(db);
 const stripeWebhook=process.env.FACTORY_STRIPE_WEBHOOK_ENABLED==='operator-reviewed'?configuredStripe(authority):null;
@@ -59,9 +60,9 @@ const at='127.0.0.1',port=Number(process.env.COMMERCIAL_PORT||4180);
 if(!Number.isSafeInteger(port)||port<1024||port>65535)throw new Error('Invalid commercial port');
 const target='http://'+at+':'+port;
 const fail=(code,message,status=409)=>{throw Object.assign(new Error(message),{code,status});};
-const readOnly=new Set(['account.me','account.audit','account.templates','gateway.list','gateway.result','billing.balance','billing.ledger','vault.list','production.list','production.get','runner.list','runner.get','delivery.list','materials.list','market.list','market.status','blueprint.list','blueprint.get','stream.frame','stream.status','release.list','release.status','art.list','content.prompt','content.list','content.get','autoqa.list','autoqa.get','autoqa.rework','autoqa.evidence','assembly.list','assembly.get','assembly.get_promoted','repair.get','repair.list','isolation.list','buyerpreview.clip','buyerpreview.frame','buyerpreview.status','ops.summary']);
+const readOnly=new Set(['account.me','account.audit','account.templates','gateway.list','gateway.result','billing.balance','billing.ledger','vault.list','production.list','production.get','runner.list','runner.get','delivery.list','materials.list','market.list','market.status','blueprint.list','blueprint.get','stream.frame','stream.status','release.list','release.status','art.list','content.prompt','content.list','content.get','autoqa.list','autoqa.get','autoqa.rework','autoqa.evidence','campaign.list','campaign.get','campaign.evidence','assembly.list','assembly.get','assembly.get_promoted','repair.get','repair.list','isolation.list','buyerpreview.clip','buyerpreview.frame','buyerpreview.status','ops.summary']);
 const nonReceipt=new Set(['delivery.ticket','delivery.redeem','runner.claim','isolation.claim']);
-const modules={production,runner,delivery,materials:delivery,market,gateway,blueprint:blueprints,stream,release,art,content,autoqa,repair,assembly,isolation,buyerpreview,account:base,ops:base,billing:base,vault:base};
+const modules={production,runner,delivery,materials:delivery,market,gateway,blueprint:blueprints,stream,release,art,content,autoqa,campaign,repair,assembly,isolation,buyerpreview,account:base,ops:base,billing:base,vault:base};
 const jwtConfig={
   project:(sql,id)=>production.lookupProject(sql,id),
   history:(sql,id)=>delivery.deliveryHistory(sql,id),
@@ -243,6 +244,8 @@ function makeContext(actor){
   ctx.resolveAssemblyBlueprintSource=input=>blueprints.verifiedBlueprintSource(ctx,input);
   ctx.pinAssemblyPromotion=input=>assembly.pinAssemblyPromotion(ctx,input);
   ctx.resolveAutoQaReport=runId=>autoqa.lookupReport(db,runId);
+  ctx.resolveCampaignReport=runId=>campaign.lookupReport(db,runId);
+  ctx.resolveCampaignSource=input=>blueprints.verifiedBlueprintSource(ctx,input)??assembly.resolvePromotedAssembly(ctx,input);
   ctx.resolveRepairBlueprint=input=>{
     const source=blueprints.verifiedBlueprintSource(ctx,input);
     if(source)return source;
@@ -254,7 +257,7 @@ function makeContext(actor){
   };
   ctx.resolveAutoQaInput=input=>{
     const source=blueprints.verifiedBlueprintSource(ctx,input)??assembly.resolvePromotedAssembly?.(ctx,input);
-    if(!source)return null;
+    if(!source||source.campaign)return null;
     const ledger=production.lookupAutoQaLedger(db,input.projectId);
     const pinned=repair.lookupRepairSeeds(db,input);
     if(pinned&&canon([...pinned].sort((a,b)=>a-b))!==canon([...(ledger?.seeds??[])].sort((a,b)=>a-b)))return null;
@@ -283,10 +286,10 @@ async function processAction(actor,req,{action,body:b}={}){
     ctx.now=Date.now();
     ctx.resolveIsolatedBuyerFrame=request=>result?.requestSha256===request.requestSha256?result:null;
   }
-  if(action==='autoqa.worker_input'){
+  if(action==='autoqa.worker_input'||action==='campaign.worker_input'){
     if(actor.role!=='worker')fail('FORBIDDEN','需要指定的隔离采集身份',403);
     return begin(()=>{
-      const {run}=autoqa.handle(ctx,'autoqa.get',{projectId:b.projectId,runId:b.runId});
+      const {run}=pkg.handle(ctx,action.split('.')[0]+'.get',{projectId:b.projectId,runId:b.runId});
       const p=production.lookupProject(db,run.projectId);
       const allowed=Array.isArray(authority.autoQaWorkerExports)&&authority.autoQaWorkerExports.some(x=>
         x.approved===true&&x.validUntil>ctx.now&&x.userId===actor.userId&&x.tenantId===actor.tenantId&&x.runId===run.id&&
@@ -316,7 +319,7 @@ async function processAction(actor,req,{action,body:b}={}){
       if(r){
         if(r.digest!==fingerprint)fail('IDEMPOTENCY_CONFLICT','业务键已用于另一操作',409);
         const prior=parse(r.body);
-        if(/^(?:production|delivery|materials|blueprint|release|art|content|autoqa|repair|assembly|isolation)\./.test(action)){
+        if(/^(?:production|delivery|materials|blueprint|release|art|content|autoqa|campaign|repair|assembly|isolation)\./.test(action)){
           const id=b.projectId??prior.project?.id??prior.artifact?.projectId??prior.release?.projectId??prior.evidence?.projectId??prior.asset?.projectId??prior.plan?.projectId??prior.run?.projectId??prior.assembly?.projectId??prior.job?.projectId;
           if(id&&production.lookupProject(db,id)?.tenantId!==actor.tenantId)fail('NOT_FOUND','当前主体无权获取旧回执',404);
         }

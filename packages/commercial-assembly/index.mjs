@@ -1,8 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {resolveArtFiles,resolveArtManifest} from '../commercial-art/index.mjs';
-import {validateBlueprint} from '../blueprint-engine/index.mjs';
+import * as engine from '../blueprint-engine/index.mjs';
 import {PROMOTION_FORMAT,PROMOTED_PACKAGE_FORMAT,decodePromotedAssemblyArtifact,sealPromotion,unpackSignedAssembly,verifyPromotion} from './promotion.mjs';
-import {ZIP_NAME,canon,digest,hex,key,unwrapBlueprint,compose,signManifest,verifyAssemblyArtifact,packageZip} from './compose.mjs';
+import {ZIP_NAME,canon,digest,hex,key,checkedCampaign,unwrapBlueprint,compose,signManifest,verifyAssemblyArtifact,packageZip} from './compose.mjs';
 
 export {verifyAssemblyArtifact, ZIP_NAME} from './compose.mjs';
 export {decodePromotedAssemblyArtifact,PROMOTED_PACKAGE_FORMAT} from './promotion.mjs';
@@ -65,6 +65,22 @@ function project(ctx,id){
 function event(ctx,id,type){
   ctx.db.prepare('INSERT INTO gf_art_assembly_events(assembly_id,type,actor_id,tenant_id,at_ms) VALUES(?,?,?,?,?)')
     .run(id,type,ctx.actor.userId,ctx.actor.tenantId,ctx.now);
+}
+function normalizedSource(source,descriptor){
+  if(descriptor===undefined){
+    if(source?.campaign!==undefined)throw Error('Campaign source used for a non-campaign build');
+    const blueprint=engine.validateBlueprint(source?.blueprint);
+    return {blueprint,sourceDigest:digest(canon(blueprint))};
+  }
+  const manifest=checkedCampaign(descriptor);
+  const campaign=engine.validateCampaign(source?.campaign??source?.blueprint);
+  const sourceDigest=digest(canon(campaign));
+  const facts=campaign.levels.map(({id,blueprint})=>({id,blueprintSha256:digest(canon(blueprint))}));
+  if(sourceDigest!==manifest.sha256||canon(facts)!==canon(manifest.levels))throw Error('Campaign source and three-level signed manifest differ');
+  const blueprint=campaign.levels[0].blueprint;
+  if(source?.campaign!==undefined&&source?.blueprint!==undefined&&canon(blueprint)!==canon(engine.validateBlueprint(source.blueprint)))
+    throw Error('Launch blueprint is not the first campaign level');
+  return {blueprint,campaign,sourceDigest};
 }
 function inputs(ctx,b,blueprintArtifactId,artManifestSha256){
   if(!key(blueprintArtifactId)||typeof ctx.resolveAssemblyBlueprint!=='function'||!ctx.blueprintVerificationKey)
@@ -145,7 +161,7 @@ export function pinAssemblyPromotion(ctx,input){
   if(!live)stop('ASSEMBLY_PROMOTION_UNVERIFIED','组装素材权利、原始制品或签名不可核验。');
   if(db.prepare('SELECT 1 FROM gf_art_assembly_promotions WHERE assembly_id=? OR target_version_id=?').get(live.assembly.id,input.targetVersionId))
     stop('ASSEMBLY_ALREADY_PROMOTED','此组装件已占用唯一晋级绑定。');
-  let source,blueprint;
+  let source,normalized;
   const a=live.assembly,art=resolveArtManifest(ctx,{projectId:p.id,versionId:p.versionId,buildSha256:p.buildSha256});
   if(!art||art.manifestSha256!==a.artManifestSha256)stop('ASSEMBLY_PROMOTION_UNVERIFIED','当前许可清单已失效。');
   try {
@@ -153,13 +169,14 @@ export function pinAssemblyPromotion(ctx,input){
       artifactId:a.blueprintArtifactId,projectId:p.id,tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,
       versionId:p.versionId,buildSha256:p.buildSha256,rulesetId:p.rulesetId,
     });
-    blueprint=validateBlueprint(source?.blueprint);
+    normalized=normalizedSource(source,a.manifest.campaign);
   }catch{}
   const evidence=source?.artifact;
-  if(!blueprint||!evidence?.artifactBound||evidence.artifactId!==a.blueprintArtifactId||
+  if(!normalized||!evidence?.artifactBound||evidence.artifactId!==a.blueprintArtifactId||
       evidence.tenantId!==p.tenantId||evidence.projectId!==p.id||evidence.ownerEpoch!==p.ownerEpoch||
       evidence.versionId!==p.versionId||evidence.rulesetId!==p.rulesetId||evidence.buildSha256!==p.buildSha256||
-      evidence.sourceDigest!==input.sourceDigest||digest(canon(blueprint))!==input.sourceDigest)
+      evidence.sourceDigest!==input.sourceDigest||normalized.sourceDigest!==input.sourceDigest||
+      a.manifest.campaign!==undefined&&canon(evidence.campaign??null)!==canon(a.manifest.campaign))
     stop('ASSEMBLY_PROMOTION_BLUEPRINT_UNVERIFIED','组装源蓝图及规则未绑定到已核验的原始制品。');
   const original=Object.fromEntries(['id','tenantId','ownerEpoch','versionId','buildSha256','rulesetId','qualityId','approvalId',
     'qualityStatus','qualityTotal','decision','state'].map(k=>[k,p[k]]));
@@ -177,9 +194,9 @@ export function pinAssemblyPromotion(ctx,input){
   if(!verifyPromotion(warrant,{verificationKey:ctx.assemblyVerificationKey,binding:record,sourceDigest:input.sourceDigest}))
     stop('ASSEMBLY_PROMOTION_SIGNING_REQUIRED','晋级签名不可核验。');
   db.prepare('INSERT INTO gf_art_assembly_promotions VALUES(?,?,?,?,?,?,?,?,?)').run(record.artifactId,record.assemblyId,record.tenantId,
-    record.ownerEpoch,record.projectId,record.versionId,record.baseVersionId,record.buildSha256,JSON.stringify({warrant,blueprint}));
+    record.ownerEpoch,record.projectId,record.versionId,record.baseVersionId,record.buildSha256,JSON.stringify({warrant,...normalized}));
   event(ctx,a.id,'ASSEMBLY_PROMOTION_PINNED');
-  return {...record,promotionSha256:digest(canon(warrant))};
+  return {...record,promotionSha256:digest(canon(warrant)),...(a.manifest.campaign?{campaign:a.manifest.campaign}:{})};
 }
 
 /** Current child only. Source build history is never exposed as current or
@@ -197,7 +214,12 @@ export function resolvePromotedAssembly(ctx,query){
     const row=ctx.db.prepare('SELECT * FROM gf_art_assembly_promotions WHERE artifact_id=? AND target_version_id=? AND tenant_id=? AND project_id=? AND owner_epoch=?')
       .get(p.artifactId,p.versionId,p.tenantId,p.id,p.ownerEpoch);
     if(!row)return null;
-    const {warrant,blueprint}=JSON.parse(row.body),w=warrant.manifest, sourceDigest=digest(canon(validateBlueprint(blueprint)));
+    const stored=JSON.parse(row.body),{warrant}=stored,w=warrant.manifest;
+    const archived=ctx.db.prepare('SELECT * FROM gf_art_assemblies WHERE id=? AND tenant_id=? AND project_id=? AND owner_epoch=? AND version_id=? AND base_sha=?')
+      .get(row.assembly_id,p.tenantId,p.id,p.ownerEpoch,row.reverse_source_version_id,w.baseBuildSha256);
+    const a=parse(archived);
+    if(!a)return null;
+    const normalized=normalizedSource(stored,a.manifest.campaign),{sourceDigest}=normalized;
     const binding={tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,projectId:p.id,versionId:p.versionId,
       artifactId:p.artifactId,buildSha256:p.buildSha256,rulesetId:p.rulesetId};
     if(!verifyPromotion(warrant,{verificationKey:ctx.assemblyVerificationKey,binding,sourceDigest})||
@@ -205,11 +227,9 @@ export function resolvePromotedAssembly(ctx,query){
       row.reverse_source_version_id!==w.baseVersionId||!stageReady(w.original)||w.original.id!==p.id||
       w.original.tenantId!==p.tenantId||w.original.ownerEpoch!==p.ownerEpoch||w.original.versionId!==w.baseVersionId||
       w.original.buildSha256!==w.baseBuildSha256||w.original.approvalId!==w.authority)return null;
-    const archived=ctx.db.prepare('SELECT * FROM gf_art_assemblies WHERE id=? AND tenant_id=? AND project_id=? AND owner_epoch=? AND version_id=? AND base_sha=?')
-      .get(w.assemblyId,p.tenantId,p.id,p.ownerEpoch,w.baseVersionId,w.baseBuildSha256);
-    const a=parse(archived);
     if(!a||a.artManifestSha256!==w.artManifestSha256||a.buildSha256!==w.buildSha256||
-      digest(canon(a.manifest))!==w.assemblyManifestSha256||archived.package_sha!==w.packageSha256)return null;
+      digest(canon(a.manifest))!==w.assemblyManifestSha256||archived.package_sha!==w.packageSha256||
+      canon(a.manifest.campaign??null)!==canon(p.campaign??null))return null;
     const art=resolveArtManifest({...ctx,resolveProject:id=>id===w.original.id?w.original:null},
       {projectId:p.id,versionId:w.baseVersionId,buildSha256:w.baseBuildSha256});
     if(!art||art.manifestSha256!==w.artManifestSha256)return null;
@@ -217,7 +237,7 @@ export function resolvePromotedAssembly(ctx,query){
     if(digest(zip)!==w.packageSha256)return null;
     const files=unpackSignedAssembly(zip,a.manifest,a.signature);
     if(!files||!verifyAssemblyArtifact({...a,files},{verificationKey:ctx.assemblyVerificationKey}))return null;
-    return {assembly:a,promotion:w, promotionSha256:digest(canon(warrant)),warrant,blueprint,sourceDigest,files,zip};
+    return {assembly:a,promotion:w, promotionSha256:digest(canon(warrant)),warrant,...normalized,files,zip};
   }catch{return null;}
 }
 

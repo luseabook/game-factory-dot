@@ -87,6 +87,7 @@ function readVersion(v, details = true) {
 }
 function readProject(row, effectiveVersion) {
   const v = readVersion(effectiveVersion);
+  const campaign=v.build?.campaign??v.blueprint?.campaign;
   return {
     id: row.id, title: row.title, candidateId: row.candidate_id, tenantId: row.tenant_id,
     ownerEpoch: row.owner_epoch, revision: row.revision, state: row.state, versionId: v.id,
@@ -94,6 +95,7 @@ function readProject(row, effectiveVersion) {
     artifactId: v.build?.artifactId ?? null,
     ...(v.assembly ? {promotedAssembly:v.assembly} : {}),
     ...(v.repair ? {repairProposalId:v.repair.proposalId} : {}),
+    ...(campaign ? {campaign,campaignSha256:campaign.sha256} : {}),
     qualityStatus: v.quality?.verdict ?? null, qualityTotal: v.quality?.assessment.total ?? null,
     qualityScope: v.ledger?.qualityScope ?? (v.ledger ? "COMMERCIAL_REVIEW" : null),
     qualityId: v.quality?.id ?? null, decision: v.decision?.decision ?? null,
@@ -116,6 +118,7 @@ export function lookupAutoQaLedger(db,projectId) {
   return {tenantId:row.tenant_id,ownerEpoch:row.owner_epoch,projectId:row.id,versionId:row.version_id,
     artifactId:version.build.artifactId,buildSha256:version.build.buildSha256,rulesetId:version.ledger.rulesetId,
     sourceDigest:version.ledger.sourceDigest,seeds:version.ledger.seeds.map(({seed})=>seed),
+    ...(version.build.campaign?{campaign:version.build.campaign,campaignSha256:version.build.campaign.sha256}:{}),
     ...(version.assembly?{promotedAssembly:version.assembly}:{}),
     ...(version.repair?{repairProposalId:version.repair.proposalId}:{})};
 }
@@ -190,11 +193,19 @@ function boundResult(v,row,version) {
     v.tenantId===row.tenant_id && v.projectId===row.id && v.versionId===version.id &&
     isId(v.rulesetId) && isHash(v.buildSha256) && isHash(v.evidenceSha256);
 }
+function checkedCampaign(campaign,sourceDigest) {
+  return isObject(campaign)&&Object.keys(campaign).sort().join(',')==='adMode,levels,schemaVersion,sha256'&&
+    campaign.schemaVersion===1&&campaign.adMode==='none'&&isHash(campaign.sha256)&&campaign.sha256===sourceDigest&&
+    Array.isArray(campaign.levels)&&campaign.levels.length>=3&&campaign.levels.length<=6&&
+    new Set(campaign.levels.map(v=>v?.id)).size===campaign.levels.length&&campaign.levels.every(v=>isObject(v)&&
+      Object.keys(v).sort().join(',')==='blueprintSha256,id'&&isId(v.id)&&isHash(v.blueprintSha256));
+}
 function readBlueprint(ctx,v,row,version,artifactId) {
   if (!boundResult(v,row,version) || v.kind!=="SAFE_BLUEPRINT_COMPILE" ||
       v.artifactId!==artifactId || v.candidateId!==row.candidate_id || v.ownerEpoch!==row.owner_epoch ||
       !isHash(v.sourceDigest) || v.sourceCommit!=null ||
-      !isId(v.compilerId) || !isId(v.signatureKeyId)) {
+      !isId(v.compilerId) || !isId(v.signatureKeyId) ||
+      (v.campaign!==undefined&&!checkedCampaign(v.campaign,v.sourceDigest))) {
     ctx.fail("PRODUCTION_BLUEPRINT_UNVERIFIED","缺少本版本可信蓝图工件或签名绑定",409);
   }
   const checks = v.automatedChecks;
@@ -206,7 +217,62 @@ function readBlueprint(ctx,v,row,version,artifactId) {
   return {artifactId,sourceDigest:v.sourceDigest,buildSha256:v.buildSha256,rulesetId:v.rulesetId,
     evidenceSha256:v.evidenceSha256,compilerId:v.compilerId,signatureKeyId:v.signatureKeyId,
     automatedChecks:{schemaValidated:true,artifactSignatureVerified:true,deterministicReplay:true},
-    kind:"SAFE_BLUEPRINT_COMPILE",verificationScope:"COMPILER_AND_ARTIFACT_ONLY"};
+    kind:"SAFE_BLUEPRINT_COMPILE",verificationScope:"COMPILER_AND_ARTIFACT_ONLY",
+    ...(v.campaign?{campaign:v.campaign}:{})};
+}
+const audioClips=['reference','reward','nonreward','idle','muted'];
+function verifiedPcmClips(qa){
+  return Array.isArray(qa.audioHashes)&&qa.audioHashes.length===audioClips.length&&
+    audioClips.every(id=>qa.audioHashes.some(x=>x?.path==='audio-'+id+'.s16le'&&isHash(x.sha256)&&Number.isSafeInteger(x.bytes)&&x.bytes>0));
+}
+function ensurePromotedCampaignRights(ctx,row,version,v){
+  if(!v.assembly||!v.build.campaign)return;
+  const binding={tenantId:row.tenant_id,ownerEpoch:row.owner_epoch,projectId:row.id,versionId:version.id,
+    rulesetId:v.ledger.rulesetId,buildSha256:v.build.buildSha256,artifactId:v.build.artifactId};
+  const source=ctx.resolveCampaignSource?.(binding);
+  if(!source?.campaign||digest(source.campaign)!==v.build.campaign.sha256){
+    ctx.fail('PRODUCTION_CAMPAIGN_ART_UNVERIFIED','晋级包的素材许可或完整签名绑定已失效，不能继续批准。',409);
+  }
+}
+function readCampaignQa(ctx,row,version,v,b) {
+  const scored=b.assessment?.kind==='SCORED';
+  if(b.autoQaRunId!==undefined)ctx.fail('PRODUCTION_CAMPAIGN_QA_REQUIRED','三关终评不能用单关旧采证替代。',409);
+  if(b.campaignRunId===undefined){
+    if(scored)ctx.fail('PRODUCTION_CAMPAIGN_QA_REQUIRED','需要此新包的三关浏览器与音频采证。',409);
+    return null;
+  }
+  validation(ctx,isId(b.campaignRunId),'需要有效的三关采证作业 ID');
+  const qa=typeof ctx.resolveCampaignReport==='function'?ctx.resolveCampaignReport(b.campaignRunId):null;
+  const bind=qa?.binding,campaign=v.build.campaign;
+  if(!qa||qa.runId!==b.campaignRunId||qa.scope!=='CHROMIUM_SYNTHETIC_CAMPAIGN'||
+      qa.adjudication!=='INDEPENDENT_REVIEW_REQUIRED'||!isHash(qa.evidenceSha256)||!isHash(qa.receiptSha256)||
+      bind?.projectId!==row.id||bind.tenantId!==row.tenant_id||bind.ownerEpoch!==row.owner_epoch||
+      bind.versionId!==version.id||bind.buildSha256!==v.build.buildSha256||bind.rulesetId!==v.ledger.rulesetId||
+      bind.artifactId!==v.build.artifactId||qa.sourceDigest!==campaign.sha256||qa.sourceDigest!==v.ledger.sourceDigest){
+    ctx.fail('PRODUCTION_CAMPAIGN_QA_MISMATCH','三关证据必须锁定同一权属、版本、规则、源摘要和签名制品。',409);
+  }
+  if(scored){
+    if(qa.status==='PASS_FOR_REVIEW')ensurePromotedCampaignRights(ctx,row,version,v);
+    const levelCount=campaign.levels.length;
+    const hashes=qa.levelEvidenceSha256;
+    const codes=qa.failureCodes;
+    const dateAndProgress=(values,valid)=>Array.isArray(values)&&values.length===levelCount&&values.every(valid);
+    const num=n=>Number.isSafeInteger(n)&&Math.abs(n)<=100000;
+    if(!['PASS_FOR_REVIEW','REWORK_RECOMMENDED'].includes(qa.status)||!Array.isArray(codes)||codes.length>30||
+        !codes.every(code=>typeof code==='string'&&/^[A-Z0-9_]{1,70}$/.test(code))||
+        (qa.status==='PASS_FOR_REVIEW'?codes.length!==0:codes.length===0)||
+        !Array.isArray(hashes)||hashes.length!==levelCount||new Set(hashes).size!==levelCount||!hashes.every(isHash)||
+        !dateAndProgress(qa.metrics?.firstRewardMs,n=>num(n)&&n>=0)||
+        !dateAndProgress(qa.metrics?.skillNetProgress,num)||!dateAndProgress(qa.metrics?.randomNetProgress,num)||
+        !Number.isSafeInteger(qa.metrics?.idleWins)||qa.metrics.idleWins<0||qa.metrics.idleWins>levelCount){
+      ctx.fail('PRODUCTION_CAMPAIGN_QA_INCOMPLETE','缺少三关各自采证，或未完成可评分的整体玩法与数字音频采证。',409);
+    }
+    if(qa.status==='PASS_FOR_REVIEW'&&(qa.audio?.status!=='PASS'||qa.audio.scope!=='RENDERED_DIGITAL_LOOPBACK_ONLY'||
+        qa.audio.location!=='CAMPAIGN_LAUNCH_LEVEL'||qa.audio.levelId!==campaign.levels[0].id||!verifiedPcmClips(qa))){
+      ctx.fail('PRODUCTION_CAMPAIGN_AUDIO_REQUIRED','完整通过须有当前完整制品启动关的听觉数字回环采证。',409);
+    }
+  }
+  return qa;
 }
 function readAutoQa(ctx,row,version,v,b) {
   if (b.autoQaRunId===undefined) {
@@ -233,9 +299,7 @@ function readAutoQa(ctx,row,version,v,b) {
   }
   if(scored&&(v.assembly||v.repair)){
     const a=qa.audio;
-    const ids=["reference","reward","nonreward","idle","muted"];
-    const hasClips=Array.isArray(qa.audioHashes)&&qa.audioHashes.length===ids.length&&
-      ids.every(id=>qa.audioHashes.some(x=>x.path==="audio-"+id+".s16le"&&isHash(x.sha256)&&Number.isSafeInteger(x.bytes)&&x.bytes>0));
+    const hasClips=verifiedPcmClips(qa);
     const noFixture=a?.status==="REWORK_RECOMMENDED"&&qa.status==="REWORK_RECOMMENDED"&&
       Array.isArray(a.failureCodes)&&a.failureCodes.includes("AUDIO_FIXTURE_MISSING");
     if(a?.scope!=="RENDERED_DIGITAL_LOOPBACK_ONLY"||
@@ -344,6 +408,9 @@ export function handle(ctx, action, b = {}) {
     if (v.blueprint) ctx.fail("PRODUCTION_BLUEPRINT_LOCKED","版本已绑定蓝图，不能替换",409);
     const verified=resolveBlueprint(ctx,row,version,b.artifactId,"GRAYBOX");
     const blueprint=readBlueprint(ctx,verified,row,version,b.artifactId);
+    if(v.requiresCampaign&&!blueprint.campaign){
+      ctx.fail('PRODUCTION_CAMPAIGN_REQUIRED','三关项目的返工不能改用单关制品跳过完整复核。',409);
+    }
     if(v.repair&&v.repair.proposedSourceDigest!==blueprint.sourceDigest){
       ctx.fail("PRODUCTION_REPAIR_SOURCE_MISMATCH","此整改必须编译已批准的修复规范",409);
     }
@@ -405,6 +472,9 @@ export function handle(ctx, action, b = {}) {
         ctx.fail("PRODUCTION_REPAIR_SEEDS_CHANGED","同一修复实验不得替换原三个种子或局势标签",409);
       }
     }
+    if(v.requiresCampaign&&!v.blueprint?.campaign){
+      ctx.fail('PRODUCTION_CAMPAIGN_REQUIRED','三关项目的账本必须锁定完整签名规范。',409);
+    }
     if (v.blueprint ? ledger.sourceDigest!==v.blueprint.sourceDigest ||
         ledger.rulesetId!==v.blueprint.rulesetId : ledger.sourceDigest!==null) {
       ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","蓝图账本必须锁定本版本已绑定的源规范摘要与规则",409);
@@ -438,6 +508,7 @@ export function handle(ctx, action, b = {}) {
           blueprint.buildSha256!==v.graybox.proof.artifactSha256 ||
           blueprint.evidenceSha256!==v.blueprint.evidenceSha256 ||
           blueprint.compilerId!==v.blueprint.compilerId ||
+          canonical(blueprint.campaign??null)!==canonical(v.blueprint.campaign??null) ||
           blueprint.signatureKeyId!==v.blueprint.signatureKeyId) {
         ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","构建不是已绑定并完成灰盒的蓝图工件",409);
       }
@@ -466,7 +537,9 @@ export function handle(ctx, action, b = {}) {
     if (b.buildSha256!==v.build.buildSha256 || b.rulesetId!==v.ledger.rulesetId) {
       ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","签发对象不是同一版本构建和规则",409);
     }
-    const qa=readAutoQa(ctx,row,version,v,b);
+    const isCampaign=!!v.build.campaign;
+    if(!isCampaign&&b.campaignRunId!==undefined)ctx.fail('PRODUCTION_CAMPAIGN_QA_MISMATCH','当前构建并非签名的三关制品。',409);
+    const qa=isCampaign?readCampaignQa(ctx,row,version,v,b):readAutoQa(ctx,row,version,v,b);
     let source=b.assessment;
     if(qa&&source?.kind==="SCORED"){
       // Automatic metrics come only from the signed browser capture.
@@ -475,21 +548,24 @@ export function handle(ctx, action, b = {}) {
         idleWins:qa.metrics.idleWins,firstRewardSeconds:Math.max(...qa.metrics.firstRewardMs)/1000,
         skillNetProgress:qa.metrics.skillNetProgress,randomNetProgress:qa.metrics.randomNetProgress}};
     }
-    const assessment = readQuality(source,v.ledger,ctx.fail);
+    const assessment = readQuality(source,v.ledger,ctx.fail,isCampaign?v.build.campaign.levels.length:3);
     if(qa?.status==="REWORK_RECOMMENDED"&&assessment.kind==="SCORED"){
       assessment.failures=[...new Set([...assessment.failures,
-        ...qa.failureCodes.map(code=>"browser_"+code.toLowerCase())])];
+        ...qa.failureCodes.map(code=>(isCampaign?'campaign_':'browser_')+code.toLowerCase())])];
       assessment.pass=false;
     }
-    const autoQa=qa?{runId:qa.runId,status:qa.status,evidenceSha256:qa.evidenceSha256,receiptSha256:qa.receiptSha256}:null;
+    const capture=qa?{runId:qa.runId,status:qa.status,evidenceSha256:qa.evidenceSha256,receiptSha256:qa.receiptSha256}:null;
+    const autoQa=isCampaign?null:capture;
+    const campaignQa=isCampaign&&capture?{...capture,sourceDigest:qa.sourceDigest,levelEvidenceSha256:qa.levelEvidenceSha256??[],
+      audioStatus:qa.audio?.status??null,scope:'ALL_SIGNED_LEVELS_AND_LAUNCH_DIGITAL_AUDIO'}:null;
     const verdict = assessment.kind==="INFRA_FAILURE" ? "RETRY_INFRA" :
       assessment.pass ? "PASS" : version.completed_reworks>=2 ? "KILL_QUALITY" : "REWORK";
     const id=record("QUALITY",assessment.evidenceSha256,
       {assessment,verdict,versionId:version.id,buildSha256:b.buildSha256,rulesetId:b.rulesetId,
-        compilerEvidenceId:v.build.compilerEvidenceId ?? null,autoQa,
+        compilerEvidenceId:v.build.compilerEvidenceId ?? null,autoQa,...(isCampaign?{campaignQa}:{}),
         completedReworks:version.completed_reworks});
     v.quality={id,verdict,assessment,by:ctx.actor.userId,buildSha256:b.buildSha256,rulesetId:b.rulesetId,
-      compilerEvidenceId:v.build.compilerEvidenceId ?? null,autoQa};
+      compilerEvidenceId:v.build.compilerEvidenceId ?? null,autoQa,...(isCampaign?{campaignQa}:{})};
     if (verdict==="RETRY_INFRA") v.infraFailures++;
     const next={
       RETRY_INFRA:v.infraFailures>=3?"NEEDS_ATTENTION":"QUALITY_PENDING",
@@ -506,6 +582,10 @@ export function handle(ctx, action, b = {}) {
     if (b.qualityId!==v.quality.id || b.buildSha256!==v.build.buildSha256 ||
         b.rulesetId!==v.ledger.rulesetId || v.quality.verdict!=="PASS") {
       ctx.fail("PRODUCTION_EVIDENCE_MISMATCH","人工审批必须绑定本版本同包通过裁决",409);
+    }
+    if(v.build.campaign){
+      independent(ctx,v.quality.by);
+      if(['SELF_USE','LISTING'].includes(b.decision))ensurePromotedCampaignRights(ctx,row,version,v);
     }
     if (b.decision==="LISTING" && v.quality.assessment.total<85) {
       ctx.fail("PRODUCTION_LISTING_QUALITY","挂牌要求同版本总分至少 85",409);
@@ -543,6 +623,7 @@ export function handle(ctx, action, b = {}) {
       Object.keys(request).every(k=>k==="targetVersionId"?promoted.versionId===request[k]:promoted[k]===request[k])||
       !isId(promoted.artifactId)||promoted.artifactId===v.build.artifactId||
       !isHash(promoted.promotionSha256)||!isHash(promoted.packageSha256)||!isHash(promoted.artManifestSha256)||
+      canonical(promoted.campaign??null)!==canonical(v.build.campaign??null)||
       promoted.approvalInherited!==false||promoted.provenance?.promotedBy!==ctx.actor.userId||
       !isId(promoted.provenance.assembledBy)){
       ctx.fail("PRODUCTION_ASSEMBLY_UNVERIFIED","无法核对晋级后的版本、组装摘要和签名授权",409);
@@ -553,6 +634,7 @@ export function handle(ctx, action, b = {}) {
       baseBuildSha256:request.baseBuildSha256,artManifestSha256:promoted.artManifestSha256,
       packageSha256:promoted.packageSha256,promotionSha256:promoted.promotionSha256,
       promotedBy:ctx.actor.userId,assembledBy:promoted.provenance.assembledBy,approvalInherited:false,
+      ...(promoted.campaign?{campaign:promoted.campaign}:{}),
     };
     insertVersion(ctx.db,nextVersion,nextPayload);
     const {id:parentLedgerId,by:ledgerReviewer,...design}=ledger;
@@ -580,6 +662,7 @@ export function handle(ctx, action, b = {}) {
       parent_id:version.id,completed_reworks:isQuality?version.completed_reworks:0,created_at:when,
     };
     const nextPayload=newPayload(isQuality?"QUALITY":"HUMAN",b.changeNote.trim());
+    if(v.build?.campaign)nextPayload.requiresCampaign=true;
     if(b.repairProposalId!==undefined){
       validation(ctx,isId(b.repairProposalId),"需要服务端批准的修复提案编号");
       const reference={proposalId:b.repairProposalId,projectId:row.id,versionId:version.id,buildSha256:v.build?.buildSha256,

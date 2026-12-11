@@ -34,7 +34,7 @@ function crc32(bytes) {
   for(const b of bytes)n=(n>>>8)^crcTable[(n^b)&255];
   return (n^0xffffffff)>>>0;
 }
-function validPng(bytes,viewport) {
+export function validPng(bytes,viewport) {
   if(bytes.length<65||!bytes.subarray(0,8).equals(pngMagic))return false;
   let pos=8,ihdr=null,ended=false,chunks=0;
   const encoded=[];

@@ -14,7 +14,8 @@ async function boundedJSON(response,limit){
   for await(const part of response.body){size+=part.byteLength;if(size>limit)throw Error('Worker reply exceeded size boundary');parts.push(part);}
   return JSON.parse(Buffer.concat(parts).toString('utf8'));
 }
-export async function workOnce({origin,token,projectId,runId,artifactKey,captureKey,receiptFile,fetcher=fetch,collect=captureRun}={}){
+export async function workOnce({origin,token,projectId,runId,artifactKey,captureKey,receiptFile,fetcher=fetch,collect,mode='autoqa'}={}){
+  if(!['autoqa','campaign'].includes(mode))throw Error('Unsupported capture mode');
   const control=new URL(origin);
   if(control.origin!==origin||control.username||control.password||!(control.protocol==='https:'||
     control.protocol==='http:'&&control.hostname==='127.0.0.1')||!id(projectId)||!id(runId)||
@@ -37,7 +38,7 @@ export async function workOnce({origin,token,projectId,runId,artifactKey,capture
     receipt=JSON.parse(raw);
   }catch(e){if(e.code!=='ENOENT')throw e;}
   if(!receipt){
-    const input=await send('autoqa.worker_input',{projectId,runId});
+    const input=await send(mode+'.worker_input',{projectId,runId});
     const {plan,artifact:packet}=input;
     if(plan?.runId!==runId||plan.binding?.projectId!==projectId||!hex(packet?.sha256)||typeof packet.base64!=='string')
       throw Error('Worker input is not bound to the requested project and run');
@@ -46,13 +47,14 @@ export async function workOnce({origin,token,projectId,runId,artifactKey,capture
     const wire=JSON.parse(bytes.toString('utf8'));
     if(wire.manifest?.buildSha256!==plan.binding.buildSha256)throw Error('Worker package identifies another build');
     const artifact={...wire,files:Object.fromEntries(Object.entries(wire.files).map(([k,v])=>[k,Buffer.from(v,'base64')]))};
-    receipt=await collect({plan,artifact,artifactVerificationKey:artifactKey,captureSigningKey:captureKey});
+    const capture=collect??(mode==='campaign'?(await import('../packages/commercial-autoqa/campaign.mjs')).captureCampaign:captureRun);
+    receipt=await capture({plan,artifact,artifactVerificationKey:artifactKey,captureSigningKey:captureKey});
     const content=JSON.stringify(receipt);
     if(Buffer.byteLength(content)>8*1024*1024)throw Error('Worker receipt exceeded size boundary');
     writeFileSync(receiptFile,content,{flag:'wx',mode:0o600});
   }
   if(receipt?.manifest?.runId!==runId||receipt.manifest?.binding?.projectId!==projectId)throw Error('Stored receipt belongs to another job');
-  const answer=await send('autoqa.submit',{projectId,runId,receipt});
+  const answer=await send(mode+'.submit',{projectId,runId,receipt});
   if(answer.run?.id!==runId)throw Error('No matching server confirmation');
   return {runId,state:answer.run.state};
 }
@@ -62,7 +64,7 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.u
     if(env.FACTORY_ALLOW_AUTOQA_WORKER!=='operator-approved')throw Error('Worker not enabled');
     const result=await workOnce({origin:env.FACTORY_QA_CONTROL_URL,token:env.FACTORY_QA_WORKER_TOKEN,projectId,runId,
       artifactKey:readFileSync(env.FACTORY_QA_ARTIFACT_PUBLIC_KEY_FILE),captureKey:readFileSync(env.FACTORY_QA_CAPTURE_PRIVATE_KEY_FILE),
-      receiptFile:env.FACTORY_QA_RECEIPT_FILE});
+      receiptFile:env.FACTORY_QA_RECEIPT_FILE,mode:env.FACTORY_QA_MODE??'autoqa'});
     console.log(JSON.stringify(result));
   }catch(e){console.error('AutoQA worker stopped without confirmed completion:',e.name);process.exitCode=1;}
 }

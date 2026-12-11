@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs';
 import { BLUEPRINT_RULESET_ID, BlueprintError, families, validateBlueprint } from './rules.mjs';
 export { BLUEPRINT_RULESET_ID, BlueprintError, blueprintActions, blueprintExamples, families, legalBlueprintActions, simulateBlueprint, validateBlueprint }
   from './rules.mjs';
+import { CAMPAIGN_LEVEL_IDS, CAMPAIGN_SCHEMA_VERSION, validateCampaign } from './campaign.mjs';
+export {campaignExample, campaignLegalActions, createCampaignState, parseCampaignSave, simulateCampaign, stepCampaign, validateCampaign} from './campaign.mjs';
 export {deriveBlueprintProbe} from './proof.mjs';
 export {blueprintCueForOutcome,blueprintCueTones} from './sound.mjs';
 
@@ -32,11 +34,12 @@ function loadTrustedSources() {
   const open=name=>readFileSync(new URL(name,import.meta.url),'utf8');
   const core=open('./rules.mjs').replace(/^export (class|const|function) /gm,'$1 ');
   const sound=open('./sound.mjs').replace(/^export function /gm,'function ');
+  const campaign=open('./campaign.mjs').replace(/^import \{[^\n]+\} from '.\/rules\.mjs';\n/,'').replace(/^export (const|function) /gm,'$1 ');
   const player=open('./player.js');
-  if (/^\s*(?:import|export)\s/m.test(core+'\n'+sound+'\n'+player)) {
+  if (/^\s*(?:import|export)\s/m.test(core+'\n'+sound+'\n'+campaign+'\n'+player)) {
     throw new BlueprintError('ARTIFACT_COMPILER_ERROR','Expected bundled, dependency-free runtime.');
   }
-  sourceCache={core,sound,player,html:open('./index.html'),css:open('./style.css')};
+  sourceCache={core,sound,campaign,player,html:open('./index.html'),css:open('./style.css')};
   return sourceCache;
 }
 
@@ -67,22 +70,50 @@ function fileManifest(files) {
  * execution, filesystem lookup or import based on any field supplied by the provider.
  */
 export function compileBlueprint(raw,{signingKey}={}) {
-  const blueprint=validateBlueprint(raw);
+  return compilePlayable(validateBlueprint(raw),null,signingKey);
+}
+
+/** One immutable, dependency-free H5 entry. Ads and outside data are never bundled. */
+export function compileCampaign(raw,{signingKey}={}) {
+  const campaign=validateCampaign(raw);
+  return compilePlayable(campaign.levels[0].blueprint,campaign,signingKey);
+}
+
+function compilePlayable(blueprint,campaign,signingKey) {
   const key=privateKey(signingKey), publicKey=createPublicKey(key);
-  const {core,sound,player,html,css}=loadTrustedSources();
+  const {core,sound,campaign:campaignRuntime,player,html,css}=loadTrustedSources();
   const modelJson=canonicalJson(blueprint);
+  const campaignJson=campaign?canonicalJson(campaign):null;
+  const campaignIdentity=campaignJson?hash(campaignJson):null;
   const js=`/* Generated blueprint bundle · ${BLUEPRINT_RULESET_ID} */\n(function () {\n'use strict';\n`
-    +core+'\n'+sound+'\nconst gameBlueprint=validateBlueprint('+modelJson+');\n'+player+'\n})();\n';
+    +core+'\n'+sound+'\n'+campaignRuntime+'\nconst launchBlueprint=validateBlueprint('+modelJson+');\n'
+    +'const playedCampaign='+ (campaignJson?'validateCampaign('+campaignJson+')':'null') +';\n'
+    +'const campaignDigest='+JSON.stringify(campaignIdentity)+';\n'+player+'\n})();\n';
   const files={'index.html':Buffer.from(html),'game.js':Buffer.from(js),'style.css':Buffer.from(css)};
   const manifestFiles=fileManifest(files);
   const manifest={
     formatVersion:ARTIFACT_FORMAT_VERSION,rulesetId:BLUEPRINT_RULESET_ID,
-    id:blueprint.id,title:blueprint.title,family:blueprint.family,seed:blueprint.seed,
+    id:blueprint.id,title:campaign?.title??blueprint.title,family:blueprint.family,seed:blueprint.seed,
     blueprintSha256:hash(modelJson),buildSha256:hash(canonicalJson(manifestFiles)),files:manifestFiles,
+    ...(campaign?{campaign:{schemaVersion:CAMPAIGN_SCHEMA_VERSION,sha256:campaignIdentity,adMode:'none',
+      levels:campaign.levels.map(level=>({id:level.id,blueprintSha256:hash(canonicalJson(level.blueprint))}))}}:{})
   };
   const signature={algorithm:'Ed25519',keyId:keyId(publicKey),
     value:sign(null,Buffer.from(canonicalJson(manifest)),key).toString('base64url')};
   return {manifest,signature,files};
+}
+
+function validCampaignManifest(campaign,launchDigest) {
+  return campaign!==null&&typeof campaign==='object'
+    &&Object.keys(campaign).sort().join(',')==='adMode,levels,schemaVersion,sha256'
+    &&campaign.schemaVersion===CAMPAIGN_SCHEMA_VERSION&&campaign.adMode==='none'&&isHex(campaign.sha256)
+    &&Array.isArray(campaign.levels)&&campaign.levels.length>=3&&campaign.levels.length<=6
+    &&new Set(campaign.levels.map(level=>level.id)).size===campaign.levels.length
+    &&new Set(campaign.levels.map(level=>level.blueprintSha256)).size===campaign.levels.length
+    &&campaign.levels.every(level=>level!==null&&typeof level==='object'
+       &&Object.keys(level).sort().join(',')==='blueprintSha256,id'&&isHex(level.blueprintSha256)
+       &&typeof level.id==='string'&&CAMPAIGN_LEVEL_IDS.test(level.id))
+    &&campaign.levels[0].blueprintSha256===launchDigest;
 }
 
 /**
@@ -92,7 +123,11 @@ export function compileBlueprint(raw,{signingKey}={}) {
 export function verifyArtifact(artifact,{verificationKey}={}) {
   try {
     const {manifest,signature,files}=artifact;
-    if (!manifest||Object.keys(manifest).sort().join(',')!=='blueprintSha256,buildSha256,family,files,formatVersion,id,rulesetId,seed,title'
+    const manifestKeys='blueprintSha256,buildSha256,family,files,formatVersion,id,rulesetId,seed,title';
+    const listedKeys=manifest&&Object.keys(manifest).sort().join(',');
+    const legacy=listedKeys===manifestKeys;
+    const campaign=listedKeys===manifestKeys.replace('buildSha256,','buildSha256,campaign,');
+    if ((!legacy&&!campaign)||campaign&&!validCampaignManifest(manifest.campaign,manifest.blueprintSha256)
       || manifest.formatVersion!==ARTIFACT_FORMAT_VERSION||manifest.rulesetId!==BLUEPRINT_RULESET_ID
       || !families.includes(manifest.family)||!isHex(manifest.blueprintSha256)||!isHex(manifest.buildSha256)
       || !signature||signature.algorithm!=='Ed25519'||!isHex(signature.keyId)

@@ -43,3 +43,41 @@ FACTORY_BROWSER_EXECUTABLE=/path/to/chromium node packages/blueprint-engine/brow
 ```
 
 浏览器用例编译并验签四个不同的游戏，启动本地 HTTP 后在 Chromium 用触摸完成四局，再与同一初始状态和操作序列的纯规则回放比对得分、回合与胜败。音频用例还在真实 WebAudio 输出路径、扬声器之前测量数字波形与静音，不把调用音频接口当成实际信号，也不声称已测得实体扬声器音量或主观音质。没有网络遥测、广告 API、外部素材或自动发布功能。
+
+### Signed H5 campaigns
+
+`validateCampaign({schemaVersion:1,title,levels:[{id,blueprint}, …]})` requires
+three to six sequential, independently authored levels from one rule family.
+IDs and configurations must be distinct; a title or seed change alone is not
+a new level. `compileCampaign(source,{signingKey})` produces the same three
+self-contained H5 files as `compileBlueprint`. The Ed25519 manifest signs their
+exact bytes, the launch blueprint, the campaign source hash, the ordered level
+IDs and individual blueprint hashes, and `adMode: 'none'`. The game makes no
+external requests, takes no payments, and displays no ads.
+
+`campaignExample()` is the authored three-stage route campaign **岔路信使 · 三段航线**.
+Play through the three distinct authored seeds. The clean first run is won by
+observing obstacles and budgeting power. A successful level earns two in-game
+coins. After the first clear the player may spend three on a rechargeable
+shield and three on an independent booster. A shielded route can deliver
+through a blocked direct path; a spent booster replenishes up to four energy
+once per level. Other supported families substitute their own rules-based
+effects (hazard protection and repair, cancelled blocked move and position
+rewind, or recall protection and a next-color hint).
+
+Run settlement and purchases are saved to browser storage per exact campaign
+source and seed. Reload resumes from the last settled result, not from a
+partially played level. Starting from an empty browser context makes a clean
+save. `simulateCampaign(source,{inputs,seed?})` always starts from a clean save,
+never trusts a browser save, and reports deterministic transitions. The optional
+seed overrides every authored level only for the separate diagnostic run.
+
+```sh
+node --test packages/blueprint-engine/*.test.mjs
+FACTORY_BROWSER_EXECUTABLE=/path/to/chromium node packages/blueprint-engine/browser-campaign-smoke.mjs
+```
+
+The browser smoke serves only the exact signed files, uses touch controls,
+checks the first clear, both purchases and reload persistence, compares the
+same fixed first-level route with and without growth, and completes a second
+run. It certifies neither market performance nor human behavior.

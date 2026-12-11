@@ -160,7 +160,7 @@ export async function decodeForm(form,spec) {
     }
   }
   if(spec.id==='market.status'&&Boolean(values.listingId)===Boolean(values.orderId))throw new Error('请只填写一个挂牌 ID 或订单 ID。');
-  if(spec.id==='blueprint.register'&&([values.blueprint,values.gatewayJobId,values.contentPlanId].filter(Boolean).length!==1||Boolean(values.contentPlanId)!==Boolean(values.levelId)))
+  if(spec.id==='blueprint.register'&&([values.blueprint,values.gatewayJobId,values.contentPlanId].filter(Boolean).length!==1||(values.campaign===true?(!values.contentPlanId||Boolean(values.levelId)):Boolean(values.contentPlanId)!==Boolean(values.levelId))))
     throw new Error('请只选择蓝图文件、网关任务或制作方案关卡其中一项。');
   if(spec.id==='production.register_build'&&Boolean(values.artifactId)===Boolean(values.jobId))throw new Error('请只填写一个已核实的执行任务 ID 或产物 ID。');
   if(spec.id==='art.register'){

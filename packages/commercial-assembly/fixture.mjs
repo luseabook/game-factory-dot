@@ -2,7 +2,7 @@
 import {createHash,generateKeyPairSync} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {deflateSync} from 'node:zlib';
-import {compileBlueprint,blueprintExamples} from '../blueprint-engine/index.mjs';
+import * as engine from '../blueprint-engine/index.mjs';
 import * as art from '../commercial-art/index.mjs';
 import {pngCRC} from '../commercial-art/png.mjs';
 import * as assembly from './index.mjs';
@@ -32,11 +32,14 @@ function texture(i){
   }
   return Buffer.concat([imgHeader,chunk('IHDR',ih),chunk('IDAT',deflateSync(uncompressed)),chunk('IEND',Buffer.alloc(0))]);
 }
-export function fixture({family='route-choice',assets=['cover','course','hazard','panel','player','target'],realProduction=false}={}){
+export function fixture({family='route-choice',assets=['cover','course','hazard','panel','player','target'],realProduction=false,campaign:rawCampaign=null}={}){
   const db=new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys=ON');art.install(db);assembly.install(db);
   const blueprintKey=generateKeyPairSync('ed25519'),assemblyKey=generateKeyPairSync('ed25519');
-  const base=compileBlueprint(blueprintExamples[family],{signingKey:blueprintKey.privateKey});
+  const campaign=rawCampaign?engine.validateCampaign(rawCampaign):null;
+  const blueprint=campaign?.levels[0].blueprint??engine.blueprintExamples[family];
+  const base=(campaign?engine.compileCampaign:engine.compileBlueprint)(campaign??blueprint,{signingKey:blueprintKey.privateKey});
+  const sourceDigest=base.manifest.campaign?.sha256??base.manifest.blueprintSha256;
   const document=Buffer.from(canon({format:'game-factory-signed-h5-package-v1',manifest:base.manifest,
     signature:base.signature,files:Object.fromEntries(Object.entries(base.files).map(([k,v])=>[k,v.toString('base64')]))}));
   const envelope={base64:document.toString('base64'),sha256:digest(document)};
@@ -46,7 +49,8 @@ export function fixture({family='route-choice',assets=['cover','course','hazard'
   function proofFor(p,request={}){
     const record={artifactId:'verified-blueprint',artifactBound:true,state:'SUCCEEDED',kind:'SAFE_BLUEPRINT_COMPILE',projectId:p.id,
       tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,versionId:p.versionId,candidateId:p.candidateId,buildSha256:base.manifest.buildSha256,
-      sourceDigest:base.manifest.blueprintSha256,rulesetId:base.manifest.rulesetId,evidenceSha256:digest('fixture signed compiler'),
+      sourceDigest,rulesetId:base.manifest.rulesetId,evidenceSha256:digest('fixture signed compiler'),
+      ...(campaign?{campaign:base.manifest.campaign}:{}),
       compilerId:'fixture-compiler',signatureKeyId:base.signature.keyId,completedBy:'project-coder',
       automatedChecks:{schemaValidated:true,artifactSignatureVerified:true,deterministicReplay:true}};
     return Object.entries(request).every(([k,v])=>k==='purpose'||record[k]===v)?record:null;
@@ -56,12 +60,22 @@ export function fixture({family='route-choice',assets=['cover','course','hazard'
     scores:{depth:24,juice:21,flow:18,visual:23},metrics:{idleWins:0,firstRewardSeconds:2,skillNetProgress:[8,9,8],randomNetProgress:[2,1,2]},
     gates:Object.fromEntries(production.QUALITY_GATES.filter(k=>k!=='platform_compliance').map(k=>[k,{pass:true,evidenceSha256:digest(k)}]))});
   const testSeeds=[271828,271829,271830];
+  const campaignQa=p=>({runId:'campaign-fixture-'+p.versionId,status:'PASS_FOR_REVIEW',scope:'CHROMIUM_SYNTHETIC_CAMPAIGN',
+    adjudication:'INDEPENDENT_REVIEW_REQUIRED',sourceDigest,evidenceSha256:digest('synthetic campaign evidence '+p.versionId),
+    receiptSha256:digest('synthetic campaign receipt '+p.versionId),failureCodes:[],
+    audio:{status:'PASS',scope:'RENDERED_DIGITAL_LOOPBACK_ONLY',location:'CAMPAIGN_LAUNCH_LEVEL',levelId:campaign?.levels[0].id},
+    audioHashes:['reference','reward','nonreward','idle','muted'].map(id=>({path:'audio-'+id+'.s16le',sha256:digest(id),bytes:64000})),
+    binding:{tenantId:p.tenantId,ownerEpoch:p.ownerEpoch,projectId:p.id,versionId:p.versionId,artifactId:p.artifactId,
+      rulesetId:p.rulesetId,buildSha256:p.buildSha256},
+    metrics:{idleWins:0,firstRewardMs:[300,400,450],skillNetProgress:[8,8,8],randomNetProgress:[1,2,1]},
+    levelEvidenceSha256:campaign?.levels.map(({id})=>digest('synthetic level fixture '+p.versionId+id))});
   if(realProduction){
     production.install(db);autoqa.install(db);
     const prod=(action,fields,who)=>{
       const x=production.handle({db,actor:who,now:at,
         fail:(code,msg,status)=>{throw Object.assign(Error(msg),{code,status});},
-        resolveBlueprintArtifact:request=>proofFor(p,request)},action,
+        resolveBlueprintArtifact:request=>proofFor(p,request),
+        resolveCampaignReport:id=>campaign&&campaignQa(p).runId===id?campaignQa(p):null},action,
         {...(action==='production.intake'?{}:{projectId:p.id,versionId:p.versionId,revision:p.revision}),...fields});
       p=x.project;
       return x;
@@ -74,11 +88,12 @@ export function fixture({family='route-choice',assets=['cover','course','hazard'
       fixed:['direct','detour'].map(choice=>({choice,progress:choice===expected?4:1,evidenceSha256:ref('fixed'+i+choice)})),
       adaptive:{choice:expected,progress:4,evidenceSha256:ref('adaptive'+i)}}));
     prod('production.graybox',{proof:{artifactSha256:base.manifest.buildSha256,reference:'fixture:graybox',options:['direct','detour'],scenarios}},reviewer);
-    prod('production.lock_ledger',{ledger:{rulesetId:base.manifest.rulesetId,sourceDigest:base.manifest.blueprintSha256,
+    prod('production.lock_ledger',{ledger:{rulesetId:base.manifest.rulesetId,sourceDigest,
       qualityScope:'INTERNAL_H5',mode:'ORIGINAL',objective:'Deliver parcels',unit:'cargo',coreLoop:'select route',
       reference:'fixture:ledger',artifactSha256:ref('ledger'),seeds:testSeeds.map((seed,i)=>({seed,scenario:i===0?'scene-1':'scene-2',initialSha256:ref('seed'+i)}))}},reviewer);
     prod('production.register_build',{artifactId:'verified-blueprint'},operator);
-    prod('production.quality',{buildSha256:p.buildSha256,rulesetId:p.rulesetId,assessment:score()},who('reviewer','initial-qa-reviewer'));
+    prod('production.quality',{buildSha256:p.buildSha256,rulesetId:p.rulesetId,assessment:score(),
+      ...(campaign?{campaignRunId:campaignQa(p).runId}:{})},who('reviewer','initial-qa-reviewer'));
     prod('production.decide',{buildSha256:p.buildSha256,qualityId:p.qualityId,rulesetId:p.rulesetId,decision:'SELF_USE',subjectId:'fixture-studio',reason:'Fixture baseline approval only'},owner);
   }
   const query={projectId:p.id,versionId:p.versionId,buildSha256:p.buildSha256};
@@ -92,7 +107,7 @@ export function fixture({family='route-choice',assets=['cover','course','hazard'
     },
     resolveAssemblyBlueprintSource:x=>{
       const active=adapter.resolveProject(x.projectId),artifact=active?proofFor(active,x):null;
-      return artifact?{artifact,blueprint:blueprintExamples[family]}:null;
+      return artifact?{artifact,blueprint,...(campaign?{campaign}:{})}:null;
     },
     resolveAutoQaReport:id=>autoqa.lookupReport(db,id),
     verifyArtRights:x=>rules.get(x.rightsRef)??null,
@@ -103,6 +118,7 @@ export function fixture({family='route-choice',assets=['cover','course','hazard'
     try{
       const context=ctx(actor);
       context.pinAssemblyPromotion=reference=>assembly.pinAssemblyPromotion(context,reference);
+      context.resolveCampaignSource=bind=>assembly.resolvePromotedAssembly(context,bind);
       context.resolveAutoQaInput=bind=>{
         const pinned=assembly.resolvePromotedAssembly(context,bind),ledger=production.lookupAutoQaLedger(db,bind.projectId);
         return pinned&&ledger?{blueprint:pinned.blueprint,sourceDigest:pinned.sourceDigest,seeds:ledger.seeds}:null;
@@ -131,7 +147,7 @@ export function fixture({family='route-choice',assets=['cover','course','hazard'
   const artResult=invoke(art,owner,'art.manifest',{assetIds:placements.map(x=>x.assetId)}).manifest;
   const build={blueprintArtifactId:'verified-blueprint',artManifestSha256:artResult.manifestSha256,placements};
   const run=(actor,action,extra={})=>invoke(assembly,actor,'assembly.'+action,extra);
-  return {db,base,envelope,p,ctx,query,artResult,build,run,inputs,rules,adapter,score,testSeeds,
+  return {db,base,envelope,p,ctx,query,artResult,build,run,inputs,rules,adapter,score,testSeeds,campaign,campaignQa,
     production:(actor,action,extra)=>invoke(production,actor,'production.'+action,extra),
     autoQa:(actor,action,extra)=>invoke(autoqa,actor,'autoqa.'+action,extra)};
 }

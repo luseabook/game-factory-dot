@@ -24,8 +24,10 @@ export function install(db){
       BEGIN SELECT RAISE(ABORT,'immutable compiled Blueprint'); END;
   `);
 }
-function sourceValue(bp){
-  return {sourceDigest:stable(bp),rulesetId:BLUEPRINT_RULESET_ID};
+function sourceValue(raw){
+  const campaign=Array.isArray(raw?.levels)?engine.validateCampaign(raw):null;
+  const blueprint=campaign?campaign.levels[0].blueprint:validateBlueprint(raw);
+  return {sourceDigest:stable(campaign??blueprint),launchDigest:stable(blueprint),blueprint,campaign,rulesetId:BLUEPRINT_RULESET_ID};
 }
 function scopedProbe(bp,buildSha256){
   const options=bp.family==='route-choice'?['direct','detour']:['left','right'];
@@ -58,9 +60,9 @@ function scopedProbe(bp,buildSha256){
   return {artifactSha256:buildSha256,reference:'local:deterministic-blueprint-branch-probe-v1',options,scenarios:[...winners.values()]};
 }
 function publicRow(row){
-  const blueprint=JSON.parse(row.blueprint), manifest=JSON.parse(row.manifest), provenance=JSON.parse(row.provenance);
+  const {blueprint}=sourceValue(JSON.parse(row.blueprint)), manifest=JSON.parse(row.manifest), provenance=JSON.parse(row.provenance);
   return {id:row.id,artifactId:row.id,projectId:row.project,versionId:row.version,ownerEpoch:row.owner_epoch,
-    buildSha256:row.build_sha,sourceDigest:row.source_digest,rulesetId:sourceValue(blueprint).rulesetId,
+    buildSha256:row.build_sha,sourceDigest:row.source_digest,rulesetId:BLUEPRINT_RULESET_ID,
     envelopeSha256:row.envelope_sha,filename:artifactFilename,family:blueprint.family,
     manifest,signature:JSON.parse(row.signature),provenance,compiledAt:row.created};
 }
@@ -92,12 +94,14 @@ export function verifiedArtifact(ctx,request){
       (spec.projectId&&spec.projectId!==p.id)||(spec.versionId&&spec.versionId!==p.versionId)||(spec.ownerEpoch!==undefined&&spec.ownerEpoch!==p.ownerEpoch)||
       (spec.candidateId&&spec.candidateId!==p.candidateId))return null;
   const pack=codec(row),source=JSON.parse(row.blueprint), facts=sourceValue(source);
-  if(!verifyArtifact(pack,{verificationKey:ctx.blueprintVerificationKey})||hash(packed(row))!==row.envelope_sha||pack.manifest.buildSha256!==row.build_sha||facts.sourceDigest!==row.source_digest)return null;
+  if(!verifyArtifact(pack,{verificationKey:ctx.blueprintVerificationKey})||hash(packed(row))!==row.envelope_sha||pack.manifest.buildSha256!==row.build_sha||facts.sourceDigest!==row.source_digest||
+    pack.manifest.blueprintSha256!==facts.launchDigest||
+    (facts.campaign?pack.manifest.campaign?.sha256!==facts.sourceDigest:pack.manifest.campaign?.sha256!==undefined))return null;
   const ev=JSON.parse(row.provenance);
   return {artifactId:row.id,jobId:row.id,state:'SUCCEEDED',kind:'SAFE_BLUEPRINT_COMPILE',artifactBound:true,
     tenantId:p.tenantId,projectId:p.id,versionId:p.versionId,ownerEpoch:p.ownerEpoch,candidateId:p.candidateId,
     buildSha256:row.build_sha,sourceDigest:row.source_digest,rulesetId:facts.rulesetId,evidenceSha256:stable(ev),compilerId,
-    signatureKeyId:pack.signature.keyId,automatedChecks:ev.automatedChecks,completedBy:row.actor,
+    signatureKeyId:pack.signature.keyId,...(facts.campaign?{campaignSha256:facts.sourceDigest,campaignLevelCount:facts.campaign.levels.length,campaign:pack.manifest.campaign}:{}),automatedChecks:ev.automatedChecks,completedBy:row.actor,
     ...(ev.proof?{proof:ev.proof,proofEvidenceSha256:stable(ev.proof)}:{})};
 }
 export function getVerifiedPackage(ctx,p,id){
@@ -133,24 +137,25 @@ export function handle(ctx,action,b){
   if(!ctx.blueprintSigningKey)ctx.fail('BLUEPRINT_DISABLED','未配置构建签名密钥',409);
   if(ctx.db.prepare('SELECT 1 FROM comm_blueprints WHERE project=? AND version=? AND owner_epoch=?').get(p.id,p.versionId,p.ownerEpoch))ctx.fail('ARTIFACT_IMMUTABLE','本版本已有已锁定制品；改动需要新版本',409);
   const sources=[b.blueprint,b.gatewayJobId,b.contentPlanId].filter(x=>x!==undefined);
-  if(sources.length!==1||(b.contentPlanId===undefined)!==(b.levelId===undefined))ctx.fail('BAD_INPUT','只能选原始蓝图、完整制作方案关卡或已完成的网关作业之一',422);
-  let provided=b.blueprint, sourceGateway=null,sourceContent=null;
+  if(sources.length!==1||(b.campaign!==undefined&&typeof b.campaign!=='boolean')||
+     (b.campaign===true?b.contentPlanId===undefined||b.levelId!==undefined:(b.contentPlanId===undefined)!==(b.levelId===undefined)))ctx.fail('BAD_INPUT','只能选原始蓝图、完整制作方案关卡或已完成的网关作业之一',422);
+  let provided=b.blueprint, declaredCampaign=null,sourceGateway=null,sourceContent=null;
   if(b.contentPlanId!==undefined){
-    const planned=ctx.resolveContentInput?.({projectId:p.id,versionId:p.versionId,contentPlanId:b.contentPlanId,levelId:b.levelId});
-    if(!planned?.blueprint)ctx.fail('CONTENT_PLAN_UNVERIFIED','制作方案未绑定当前项目关卡和版本',409);
-    provided=planned.blueprint;sourceGateway=planned.sourceGateway;
-    sourceContent={planId:planned.planId,planSha256:planned.planSha256,levelId:planned.levelId,proposalSha256:planned.proposalSha256};
+    const planned=ctx.resolveContentInput?.({projectId:p.id,versionId:p.versionId,contentPlanId:b.contentPlanId,levelId:b.levelId,campaign:b.campaign===true});
+    if(!planned?.blueprint||(b.campaign===true&&!planned.campaign))ctx.fail('CONTENT_PLAN_UNVERIFIED','制作方案未绑定当前项目关卡和版本',409);
+    provided=planned.blueprint;declaredCampaign=b.campaign===true?planned.campaign:null;sourceGateway=planned.sourceGateway;
+    sourceContent={planId:planned.planId,planSha256:planned.planSha256,...(declaredCampaign?{campaign:true,levels:declaredCampaign.levels.map(x=>x.id)}:{levelId:planned.levelId}),proposalSha256:planned.proposalSha256};
   }
   if(b.gatewayJobId!==undefined){
     const j=keySafe(b.gatewayJobId)?ctx.db.prepare("SELECT * FROM comm_gateway_jobs WHERE id=? AND tenant=? AND state='SUCCEEDED' AND purpose='CONCEPT'").get(b.gatewayJobId,p.tenantId):null;
     if(!j||!j.result||hash(j.result)!==j.result_sha)ctx.fail('GATEWAY_RESULT_UNVERIFIED','网关作业未成功或结果摘要不匹配',409);
     const body=JSON.parse(j.result);provided=body.blueprint??body;sourceGateway={id:j.id,sha256:j.result_sha};
   }
-  let bp;try{bp=validateBlueprint(provided);}catch(e){ctx.fail('BLUEPRINT_INVALID',String(e.message).slice(0,240),422);}
-  const facts=sourceValue(bp);
-  let pack;try{pack=compileBlueprint(bp,{signingKey:ctx.blueprintSigningKey});}catch(e){ctx.fail('BLUEPRINT_COMPILER_FAILED','编译器无法生成确定性制品',409);}
+  let facts;try{facts=sourceValue(declaredCampaign??provided);}catch(e){ctx.fail('BLUEPRINT_INVALID',String(e.message).slice(0,240),422);}
+  const bp=facts.blueprint;
+  let pack;try{pack=facts.campaign?engine.compileCampaign(facts.campaign,{signingKey:ctx.blueprintSigningKey}):compileBlueprint(bp,{signingKey:ctx.blueprintSigningKey});}catch(e){ctx.fail('BLUEPRINT_COMPILER_FAILED','编译器无法生成确定性制品',409);}
   const verification=ctx.blueprintVerificationKey??createPublicKey(ctx.blueprintSigningKey);
-  if(!pack||!digestSafe(pack.manifest?.buildSha256)||pack.manifest.blueprintSha256!==facts.sourceDigest||!verifyArtifact(pack,{verificationKey:verification}))ctx.fail('BLUEPRINT_COMPILER_FAILED','制品签名校验失败',409);
+  if(!pack||!digestSafe(pack.manifest?.buildSha256)||pack.manifest.blueprintSha256!==facts.launchDigest||(facts.campaign&&pack.manifest.campaign?.sha256!==facts.sourceDigest)||!verifyArtifact(pack,{verificationKey:verification}))ctx.fail('BLUEPRINT_COMPILER_FAILED','制品签名校验失败',409);
   const max=64;
   const input=[];
   let replayA=simulateBlueprint(bp,{seed:bp.seed,inputs:input});
@@ -164,7 +169,7 @@ export function handle(ctx,action,b){
   const envelope=canon({format:'game-factory-signed-h5-package-v1',manifest:pack.manifest,signature:pack.signature,files});
   if(Buffer.byteLength(envelope)>2*1024*1024)ctx.fail('BLUEPRINT_COMPILER_FAILED','制品超过可交付大小限制',409);
   const id=randomUUID();
-  ctx.db.prepare('INSERT INTO comm_blueprints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,p.tenantId,p.id,p.versionId,p.ownerEpoch,facts.sourceDigest,pack.manifest.buildSha256,hash(envelope),canon(bp),canon(pack.manifest),canon(pack.signature),canon(files),canon(ev),ctx.actor.userId,ctx.now);
+  ctx.db.prepare('INSERT INTO comm_blueprints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,p.tenantId,p.id,p.versionId,p.ownerEpoch,facts.sourceDigest,pack.manifest.buildSha256,hash(envelope),canon(facts.campaign??bp),canon(pack.manifest),canon(pack.signature),canon(files),canon(ev),ctx.actor.userId,ctx.now);
   return {artifact:publicRow(record(ctx,p,id))};
 }
 
@@ -174,5 +179,6 @@ export function verifiedBlueprintSource(ctx,request) {
   if(!v||v.buildSha256!==request.buildSha256||v.rulesetId!==request.rulesetId)return null;
   const row=ctx.db.prepare('SELECT blueprint FROM comm_blueprints WHERE id=? AND tenant=?').get(v.artifactId,ctx.actor.tenantId);
   if(!row)return null;
-  return {artifact:v,blueprint:JSON.parse(row.blueprint)};
+  const facts=sourceValue(JSON.parse(row.blueprint));
+  return {artifact:v,blueprint:facts.blueprint,...(facts.campaign?{campaign:facts.campaign}:{})};
 }

@@ -19,6 +19,7 @@
 
 - 负责人调用 `production.promote_assembly`，提交原 `projectId,versionId,revision`、`assemblyId`、**组装后的** `buildSha256` 和 `changeNote`。每个组装只能提升一次；提升后的版本不能用来重复叠加美术提升。新版本保留规则设计和已登记的三组实验样本，但没有继承原质量结论、批准或发行权限。
 - 受信采证器下载精确的已签名新包，须验证组装签名和绑定到新版本的提升签名；采证回执需要另一把密钥。新版本要求独立浏览器视觉和数字声音回环采证，再独立人工判定。声音采证不是设计审美或真机音质的证明。
+- 关卡战役保留全部原始顺序、完整源摘要及逐关规范摘要；组装覆盖和归档签名都锁定这组关卡。单关回执、错序回执和原包回执不代替新版本采证。完整通过需要所有已签关卡的真实浏览轨迹与启动关的五段数字音频对照，不把数字回环当成全关卡真机实测。
 - `assembly.get_promoted` 读取新版本绑定记录，只有新版本完成批准、受信下载白名单授权且原美术授权仍有效时，才可用 `download:true` 取出同一 ZIP。外部渠道、授权与上线仍由发行门禁分别判断。
 
 ## 复跑
@@ -27,3 +28,4 @@
 - `node --test packages/commercial-assembly/promotion.test.mjs`：新版本绑定、拒绝原回执、独立审查、撤销和精确 ZIP 验权。
 - `FACTORY_BROWSER_EXECUTABLE=/path/to/chromium node packages/commercial-assembly/browser-smoke.mjs`：真实 Playwright Chromium 移动视口试玩；观察网络收到全部素材、Canvas 实际绘制指定素材、面板应用九宫格并走到游戏结果。它使用测试像素和内存库，不是线上环境证明。
 - `FACTORY_BROWSER_EXECUTABLE=/path/to/chromium node packages/commercial-assembly/promotion-browser-smoke.mjs`：按同一新包运行真正的浏览器采证流程；可选 `FACTORY_SCREENSHOTS` 保存一幅验证过的结束画面。环境需有 Playwright、Chromium、PulseAudio 和它的 PCM 工具；项目不依赖真实设备或线上渠道来运行这些测试。
+- `FACTORY_BROWSER_EXECUTABLE=/path/to/chromium node packages/commercial-assembly/campaign-browser-smoke.mjs`：对提升后的同一实包验证三关、零广告、跨局成长和数字音频。可选 `FACTORY_SCREENSHOTS` 导出签名回执内的关卡和成长截图。终评与自用批准由测试身份模拟，不是玩家反馈、上市、发行或付款证据。

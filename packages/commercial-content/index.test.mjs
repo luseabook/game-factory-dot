@@ -92,3 +92,28 @@ test('plans cannot declare code, foreign proposal, duplicate/reskinned levels or
   expected(()=>handle(c,'content.register',{...bind(p),revision:0,plan:spec}),'STALE_REVISION');
   expected(()=>handle(user('reviewer'),'content.register',{...bind(p),plan:spec}),'CONTENT_FORBIDDEN');
 });
+
+test('a campaign compilation pins all three locked content levels and cannot be requested as a single level or foreign tenant',async t=>{
+  const {db,user,intake,bind}=fixture(t),p=intake('batch-campaign');
+  const {campaignExample}=await import('../blueprint-engine/index.mjs');
+  const blueprints=await import('../commercial-blueprints/index.mjs');
+  blueprints.install(db);
+  const example=campaignExample(),{privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const active={...user('operator'),blueprintSigningKey:privateKey,blueprintVerificationKey:publicKey};
+  active.resolveContentInput=input=>resolveBuildInput(active,input);
+  const spec={schemaVersion:1,candidateId:p.candidateId,title:example.title,family:example.levels[0].blueprint.family,
+    objective:'完成三关并保留真实进展。',decisionHypothesis:'按可见路况改变选择有稳定收益。',
+    levels:example.levels.map(({id,blueprint})=>({levelId:id,objective:'通过本关且不使用广告。',blueprint}))};
+  const contentPlanId=handle(active,'content.register',{...bind(p),plan:spec}).plan.id;
+  const input={...bind(p),contentPlanId,campaign:true};
+  expected(()=>blueprints.handle(active,'blueprint.register',{...input,levelId:spec.levels[0].levelId}),'BAD_INPUT');
+  assert.equal(resolveBuildInput(user('operator','operator','other'),input),null);
+  const {artifact}=blueprints.handle(active,'blueprint.register',input);
+  assert.equal(artifact.manifest.campaign.sha256,artifact.sourceDigest);
+  assert.deepEqual(artifact.manifest.campaign.levels.map(x=>x.id),spec.levels.map(x=>x.levelId));
+  const trusted=blueprints.verifiedBlueprintSource(active,{...input,artifactId:artifact.id,buildSha256:artifact.buildSha256,rulesetId:artifact.rulesetId});
+  assert.deepEqual(trusted.campaign,example);
+  assert.equal(trusted.artifact.campaignSha256,artifact.sourceDigest);
+  assert.notEqual(artifact.manifest.blueprintSha256,artifact.sourceDigest);
+  expected(()=>blueprints.handle(active,'blueprint.register',input),'ARTIFACT_IMMUTABLE');
+});

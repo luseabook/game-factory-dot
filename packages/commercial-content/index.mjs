@@ -177,16 +177,17 @@ function serialize(row,plan) {
 }
 
 /** Resolve saved plan → one exact playable level for the existing signed blueprint compiler. */
-export function resolveBuildInput(ctx,{projectId,versionId,contentPlanId,levelId}={}) {
-  if(!identifier(projectId)||!identifier(versionId)||!identifier(contentPlanId)||!identifier(levelId))return null;
+export function resolveBuildInput(ctx,{projectId,versionId,contentPlanId,levelId,campaign=false}={}) {
+  if(!identifier(projectId)||!identifier(versionId)||!identifier(contentPlanId)||(campaign===true?levelId!==undefined:!identifier(levelId)))return null;
   const p=ctx.resolveProject?.(projectId);
   if(!p||p.tenantId!==ctx.actor.tenantId||p.versionId!==versionId)return null;
   const prepared=promptFor(ctx,p);
   const row=planRecord(ctx,p,contentPlanId),plan=rowPlan(row);
   if(!prepared||!plan||row.binding_sha!==prepared.bindingSha256||row.proposal_sha!==prepared.proposalSha256)return null;
-  const found=plan.levels.find(x=>x.levelId===levelId);
-  if(!found)return null;
-  return {blueprint:found.blueprint,levelId,planId:row.id,planSha256:row.plan_sha,proposalSha256:row.proposal_sha,
+  const found=campaign===true?plan.levels[0]:plan.levels.find(x=>x.levelId===levelId);
+  if(!found||(campaign===true&&plan.levels.length<3))return null;
+  const sequence=campaign===true?{schemaVersion:1,title:plan.title,levels:plan.levels.map(x=>({id:x.levelId,blueprint:x.blueprint}))}:null;
+  return {blueprint:found.blueprint,...(sequence?{campaign:sequence}:{levelId}),planId:row.id,planSha256:row.plan_sha,proposalSha256:row.proposal_sha,
     sourceGateway:row.gateway_id?{id:row.gateway_id,sha256:row.gateway_sha}:null,evidenceScope:observationScope};
 }
 

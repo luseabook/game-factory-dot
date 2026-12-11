@@ -62,7 +62,9 @@ export function decodePromotedAssemblyArtifact(input,{verificationKey,binding,so
     const w=source.promotion.manifest;
     if(!verifyAssemblyArtifact(artifact,{verificationKey})||w.assemblyManifestSha256!==digest(canon(artifact.manifest))||
         w.buildSha256!==artifact.manifest.buildSha256||w.baseBuildSha256!==artifact.manifest.baseBuildSha256||
-        w.artManifestSha256!==artifact.manifest.artManifestSha256||w.packageSha256!==digest(packageZip(artifact)))return null;
+        w.artManifestSha256!==artifact.manifest.artManifestSha256||w.packageSha256!==digest(packageZip(artifact))||
+        artifact.manifest.campaign!==undefined&&(w.sourceDigest!==artifact.manifest.campaign.sha256||
+          w.rulesetId!==artifact.manifest.rulesetId))return null;
     return {...artifact,format:PROMOTED_PACKAGE_FORMAT,promotion:source.promotion};
   }catch{return null;}
 }

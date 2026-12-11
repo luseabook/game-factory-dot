@@ -22,6 +22,7 @@ const reference=new Map([
     osc.start();osc.stop(ctx.currentTime+.26);osc.onended=()=>ctx.close();
   };`]],
 ]);
+export const audioReferenceResources=()=>new Map(reference);
 function resourceType(path,artifact,allowReference){
   if(allowReference&&reference.has(path))return reference.get(path)[0];
   const name=path.slice(1);
@@ -82,7 +83,7 @@ function parseMemory(display,blueprint,turnCount) {
 }
 
 /** Only plain visible DOM text or accessible game readout. No injected game state. */
-async function observed(page,blueprint,lane,lockedSeed,turnCount) {
+export async function observed(page,blueprint,lane,lockedSeed,turnCount) {
   const display=await page.evaluate(()=>{
     const txt=id=>document.getElementById(id)?.textContent??"";
     const result=document.querySelector('[data-testid="blueprint-result"]');
@@ -149,7 +150,7 @@ async function collectCase({browser,artifactOrigin,plan,test,acceptResource}){
       overflowPx:Math.max(overflowPx,obs.overflowPx),pageErrors},frames};
   }finally{await context.close();}
 }
-async function collectAudioCases({browser,artifactOrigin,plan,pulse,fixture,acceptResource}){
+export async function collectAudioCases({browser,artifactOrigin,plan,pulse,fixture,acceptResource,defaultSeedUrl=false}){
   const cases=[],audioFiles={};
   if(!fixture)return {audio:{profile:AUDIO_CAPTURE_PROFILE,fixture:null,cases},audioFiles};
   const laneAfter=(lane,action)=>Math.max(0,Math.min(plan.blueprint.rules.lanes-1,lane+({left:-1,stay:0,right:1}[action])));
@@ -161,7 +162,7 @@ async function collectAudioCases({browser,artifactOrigin,plan,pulse,fixture,acce
         await page.goto(artifactOrigin+"/__qa-tone.html",{waitUntil:"domcontentloaded",timeout:6500});
         measurement=await pulse.capture(()=>page.getByRole("button",{name:"Reference tone",exact:true}).tap());
       }else{
-        const nav=await page.goto(`${artifactOrigin}/index.html?seed=${fixture.seed}`,
+        const nav=await page.goto(`${artifactOrigin}/index.html${defaultSeedUrl?'':`?seed=${fixture.seed}`}`,
           {waitUntil:"domcontentloaded",timeout:6500});
         if(!nav?.ok())throw Error("Game did not load for audio comparison");
         const sound=page.getByTestId("blueprint-sound");

@@ -20,11 +20,14 @@ export function blueprintCueTones(family,kind) {
 }
 
 export function blueprintCueForOutcome(previous,next) {
-  if (!previous||!next||next.turn!==previous.turn+1||previous.completed) return null;
+  if (!previous||!next||previous.completed) return null;
+  if(next.turn===previous.turn&&['shielded-wall','shielded-recall'].includes(next.outcome)
+      &&next.outcome!==previous.outcome)return 'interaction';
+  if(next.turn!==previous.turn+1)return null;
   if (next.completed) return next.won?'complete':'failure';
-  if (['collected','delivered','crate-docked','memory-hit','memory-round'].includes(next.outcome)) return 'reward';
+  if (['collected','delivered','shielded-delivery','crate-docked','memory-hit','memory-round'].includes(next.outcome)) return 'reward';
   if (['collision','blocked','low-energy','memory-miss'].includes(next.outcome)) return 'failure';
-  if (['crate-walked','crate-pushed','memory-begin'].includes(next.outcome) ||
+  if (['crate-walked','crate-pushed','memory-begin','shielded-collision'].includes(next.outcome) ||
       next.outcome==='clear'&&next.lane!==previous.lane) return 'interaction';
   return null;
 }

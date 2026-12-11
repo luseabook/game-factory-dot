@@ -22,5 +22,8 @@
     "test:exports": "node --test tests/blueprint-vertical.test.mjs \"packages/commercial-stream/*.test.mjs\" \"packages/commercial-release/*.test.mjs\" \"packages/commercial-art/*.test.mjs\"",
     "test:blueprint-browser": "node packages/blueprint-engine/browser-smoke.mjs",
     "test:extensions-browser": "node apps/commercial-console/extensions-browser-smoke.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
   }
 }

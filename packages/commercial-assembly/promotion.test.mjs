@@ -5,6 +5,7 @@ import {fixture,owner,operator,reviewer,outsider} from './fixture.mjs';
 import {decodePromotedAssemblyArtifact,resolvePromotedAssembly,getPromotedAssemblyPackage,verifyPromotedDeliverable} from './index.mjs';
 import {lookupAutoQaLedger} from '../commercial-production/index.mjs';
 import {digest} from './compose.mjs';
+import * as engine from '../blueprint-engine/index.mjs';
 const code=x=>e=>e.code===x;
 
 test('real production promotion pins exact signed H5 and invalidates inherited approvals and original receipt',t=>{
@@ -77,4 +78,54 @@ test('same-target acoustic QA and independent human approval are mandatory; revo
   f.adapter.authorizeAssemblyDownload=(entry,actor)=>entry.versionId===p.versionId&&entry.buildSha256===p.buildSha256&&actor.userId===owner.userId;
   const downloaded=f.run(owner,'get_promoted',{...q,download:true}).package;
   assert.equal(digest(Buffer.from(downloaded.base64,'base64')),a.packageSha256);
+});
+
+test('campaign assembly preserves all signed levels and withholds the new package until independent three-level review',t=>{
+  const f=fixture({realProduction:true,campaign:engine.campaignExample()});t.after(()=>f.db.close());
+  const a=f.run(operator,'build',f.build).assembly,base=f.p;
+  const facts=f.base.manifest.campaign;
+  assert.deepEqual(a.manifest.campaign,facts);
+  assert.equal(facts.levels.length,3);
+  assert.ok(a.manifest.coverage.every(row=>JSON.stringify(row.appliesToLevelIds)===JSON.stringify(facts.levels.map(l=>l.id))));
+  const move={revision:base.revision,assemblyId:a.id,buildSha256:a.buildSha256,changeNote:'Three-level art pass fixture'};
+  const trustedSource=f.adapter.resolveAssemblyBlueprintSource;
+  f.adapter.resolveAssemblyBlueprintSource=x=>{const s=trustedSource(x);return {...s,campaign:{...s.campaign,title:'Unapproved replacement campaign'}};};
+  assert.throws(()=>f.production(owner,'promote_assembly',move),code('ASSEMBLY_PROMOTION_BLUEPRINT_UNVERIFIED'));
+  f.adapter.resolveAssemblyBlueprintSource=trustedSource;
+  const {project:p}=f.production(owner,'promote_assembly',move);
+  assert.equal(p.campaignSha256,facts.sha256);
+  assert.equal(p.state,'QUALITY_PENDING');assert.equal(p.approvalId,null);
+  const q={projectId:p.id,versionId:p.versionId,buildSha256:p.buildSha256,rulesetId:p.rulesetId,artifactId:p.artifactId};
+  const live=resolvePromotedAssembly(f.ctx(),q);
+  assert.deepEqual(live.campaign,f.campaign);assert.deepEqual(live.blueprint,f.campaign.levels[0].blueprint);
+  assert.equal(live.promotion.sourceDigest,facts.sha256);
+  const packed=getPromotedAssemblyPackage(f.ctx(),q);
+  const verificationKey=f.adapter.assemblyVerificationKey,binding=lookupAutoQaLedger(f.db,p.id);
+  assert.ok(decodePromotedAssemblyArtifact(packed,{verificationKey,binding,sourceDigest:facts.sha256}));
+  assert.equal(decodePromotedAssemblyArtifact(packed,{verificationKey,binding,sourceDigest:facts.levels[0].blueprintSha256}),null);
+  const decoded=JSON.parse(Buffer.from(packed.base64,'base64'));
+  decoded.manifest.campaign.levels.reverse();
+  assert.equal(decodePromotedAssemblyArtifact(decoded,{verificationKey,binding,sourceDigest:facts.sha256}),null);
+  const review={...q,revision:p.revision,assessment:f.score(),campaignRunId:f.campaignQa(p).runId};
+  const independent={...reviewer,userId:'new-campaign-reviewer'};
+  f.adapter.resolveCampaignReport=id=>id===review.campaignRunId?f.campaignQa(base):null;
+  assert.throws(()=>f.production(independent,'quality',review),code('PRODUCTION_CAMPAIGN_QA_MISMATCH'));
+  // Fixture authority stands in for real three-level capture in this state-machine test.
+  f.adapter.resolveCampaignReport=id=>id===review.campaignRunId?f.campaignQa(p):null;
+  assert.throws(()=>f.production(reviewer,'quality',review),code('PRODUCTION_INDEPENDENCE_REQUIRED'));
+  const {project:reviewed}=f.production(independent,'quality',review);
+  assert.equal(reviewed.state,'WAITING_PLAYTEST');assert.equal(reviewed.approvalId,null);
+  const delivery={kind:'PLAYABLE_PACKAGE',filename:a.filename,sha256:a.packageSha256,bytes:live.zip};
+  assert.equal(verifyPromotedDeliverable(f.ctx(),{...delivery,project:reviewed}),false);
+  assert.throws(()=>f.production(owner,'decide',{...q,revision:reviewed.revision,qualityId:reviewed.qualityId,
+    reason:'Synthetic fixture no commerce',decision:'LISTING'}),code('PRODUCTION_LISTING_SCOPE'));
+  const decide=()=>f.production(owner,'decide',{...q,revision:reviewed.revision,qualityId:reviewed.qualityId,
+    reason:'Synthetic independently scoped fixture only',decision:'SELF_USE',subjectId:'fixture-studio'});
+  f.rules.get('rights-cover').verified=false;
+  assert.throws(decide,code('PRODUCTION_CAMPAIGN_ART_UNVERIFIED'));
+  f.rules.get('rights-cover').verified=true;
+  const {project:approved}=decide();
+  assert.equal(verifyPromotedDeliverable(f.ctx(),{...delivery,project:approved}),true);
+  f.rules.get('rights-cover').verified=false;
+  assert.equal(verifyPromotedDeliverable(f.ctx(),{...delivery,project:approved}),false);
 });

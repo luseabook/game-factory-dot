@@ -1,8 +1,9 @@
-name: Internal H5 checks
+name: H5 and commercial acceptance
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,3 +23,38 @@ jobs:
           node-version: '24.x'
       - name: Test rules and control-plane API
         run: npm test
+
+  chromium-acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      FACTORY_AUTOQA_FAMILIES: route-choice,dodge-collect,crate-push,sequence-memory
+      FACTORY_AUTOQA_AUDIO: '1'
+      FACTORY_CAMPAIGN_BROWSER: '1'
+    steps:
+      - name: Check out exact commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.x'
+      - name: Restore exact browser test dependency
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install Playwright Chromium and digital audio tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils
+          npx --no-install playwright install --with-deps chromium
+          browser="$(node -e "process.stdout.write(require('playwright').chromium.executablePath())")"
+          test -x "$browser"
+          printf 'FACTORY_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Run browser-enabled tests, PCM checks and HTTP acceptance
+        run: npm test
+      - name: Exercise actual commercial workbench
+        run: npm run test:extensions-browser
+      - name: Verify signed promoted art package in real Chromium
+        run: node packages/commercial-assembly/promotion-browser-smoke.mjs
+      - name: Verify assembled zero-ad campaign and independent review gate
+        run: node packages/commercial-assembly/campaign-browser-smoke.mjs

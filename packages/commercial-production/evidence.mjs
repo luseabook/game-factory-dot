@@ -140,7 +140,7 @@ export function qualityGatesFor(ledger) {
   return ledger.mode === "RESKIN" ? [...base, "reskin_audit"] : base;
 }
 
-export function readQuality(value, ledger, fail) {
+export function readQuality(value, ledger, fail, sampleCount=3) {
   ensure(isObject(value) && ["SCORED","DECISIVE_FAILURE","INFRA_FAILURE"].includes(value.kind), fail, "未知终评类型");
   hash(value.evidenceSha256, fail, "同包证据清单");
   reference(value.reference, fail, "终评");
@@ -184,12 +184,12 @@ export function readQuality(value, ledger, fail) {
     if (!g.pass) failures.push(key);
   }
   const m = value.metrics;
-  ensure(integer(m.idleWins, 0, 3), fail, "挂机胜场需要来自三局样本");
+  ensure(integer(m.idleWins, 0, sampleCount), fail, `挂机胜场需要来自 ${sampleCount} 局样本`);
   ensure(numeric(m.firstRewardSeconds, 0, 3600), fail, "首奖时间无效");
   const progress = key => {
     const list = m[key];
-    ensure(Array.isArray(list) && list.length === 3 &&
-      list.every(value => integer(value, -1000000, 1000000)), fail, `${key} 需要三局有符号净进展`);
+    ensure(Array.isArray(list) && list.length === sampleCount &&
+      list.every(value => integer(value, -1000000, 1000000)), fail, `${key} 需要 ${sampleCount} 局有符号净进展`);
     return [...list];
   };
   const skill = progress("skillNetProgress"), random = progress("randomNetProgress");

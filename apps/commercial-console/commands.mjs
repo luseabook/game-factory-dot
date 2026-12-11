@@ -40,7 +40,7 @@ export const panes={
     mut('production.graybox','提交灰盒证据','条件相同的两种局势需要真实对照；不要写入占位证据。',[...COMMON,JSONFIELD('proof','灰盒证据（JSON）',scenarios)],reviewers),
     mut('production.lock_ledger','锁定制作账本','冻结目标、版本和固定种子。提交前核对全部证据。',[...COMMON,JSONFIELD('ledger','制作账本（JSON）',ledgerExample)],reviewers),
     mut('production.register_build','登记实际构建','只关联已有且已验收的执行任务或合规产物，二选一；不像执行器那样生成文件。',[...COMMON,{...ID('jobId','已完成的执行任务 ID'),required:false},{...ARTIFACT,required:false}],[...manage,'worker']),
-    mut('production.quality','登记独立终评','此操作记录独立评审的证据与裁决依据，不自动生成真人试玩。',[...COMMON,BUILD,ID('rulesetId','规则版本'),{...ID('autoQaRunId','已签名浏览器采证作业 ID'),required:false},JSONFIELD('assessment','独立评审报告（JSON）',assessment)],reviewers),
+    mut('production.quality','登记独立终评','此操作记录独立评审的证据与裁决依据，不自动生成真人试玩。',[...COMMON,BUILD,ID('rulesetId','规则版本'),{...ID('autoQaRunId','独立单关采证编号'),required:false},{...ID('campaignRunId','战役采证编号'),required:false},JSONFIELD('assessment','独立评审报告（JSON）',assessment)],reviewers),
     mut('production.decide','提交人工裁决','审核前确认同一项目、版本、构建、规则与评审记录。',[...COMMON,ID('qualityId','终评 ID'),BUILD,ID('rulesetId','规则版本'),PICK('decision','决定',[['SELF_USE','批准自用'],['LISTING','批准申请挂牌'],['REWORK','要求返工'],['KILL','淘汰']]),ID('subjectId','申报主体 ID（自用时填写）',{required:false}),BOX('reason','裁决理由')],owners),
     mut('production.promote_assembly','将签名组装包送入全新版本','只从已批准的原版本创建新版本。填入组装包的构建摘要；新版本必须重做实包验收与独立审批。',[...COMMON,ID('assemblyId','组装包 ID'),BUILD,BOX('changeNote','新版本变更说明')],owners,gate('assembly')),
     mut('production.start_rework','开启返工版本','保留历史裁决，仅从当前版本创建后续工作。',[...COMMON,BOX('changeNote','返工说明')])
@@ -51,10 +51,15 @@ export const panes={
     mut('content.register','锁定声明式制作方案','只能选一个方案 JSON 或已核验成功的概念任务。候选、关卡和内容均由服务端验证。',[...COMMON,{...JSONFILE('plan','制作方案 JSON（最多 48 KiB）',49152),required:false},{...ID('gatewayJobId','已核验的概念网关任务'),required:false}],manage,gate('productionContent')),
     query('blueprint.list','查看项目蓝图产物','按项目 ID 查看产物与编译摘要。',[PROJ]),
     query('blueprint.get','读取产物元数据','查看编译产物的固定 ID、SHA-256 和来源摘要，不在此处运行用户内容。',[PROJ,ARTIFACT]),
-    mut('blueprint.register','编译登记蓝图','选择一个蓝图文件、成功网关任务，或已锁定方案内的确切关卡。',[...COMMON,{...JSONFILE('blueprint','声明式 JSON 文件（最多 32 KiB）'),required:false},{...ID('gatewayJobId','已确认的网关任务 ID'),required:false},{...ID('contentPlanId','制作方案 ID'),required:false},{...ID('levelId','方案关卡 ID'),required:false}],manage,gate('blueprint')),
+    mut('blueprint.register','编译登记蓝图','选择一个蓝图文件、成功网关任务，或已锁定方案内的确切关卡。',[...COMMON,{...JSONFILE('blueprint','声明式 JSON 文件（最多 32 KiB）'),required:false},{...ID('gatewayJobId','已确认的网关任务 ID'),required:false},{...ID('contentPlanId','制作方案 ID'),required:false},{...ID('levelId','单关 ID（战役留空）'),required:false},BOOL('campaign','编译整个已锁定方案为零广告战役（至少三关）')],manage,gate('blueprint')),
     mut('blueprint.attach_delivery','登记已批准蓝图的交付包','只登记与当前已批准构建相符的签名包，不授予下载或发布权限。',[PROJ,ARTIFACT],owners,gate('blueprint'))
   ]},
   qa:{name:'实包采证',kicker:'SIGNED PLAYABLE QA',description:'用独立采集器验收当前签名构建。',scope:'技术证据只针对本构建。不能由浏览器采证代签真人评审，也不会发布作品。',reads:[],commands:[
+    query('campaign.list','查看零广告战役采证','按项目查询整包、三关和成长链路的证据。',[PROJ]),
+    query('campaign.get','查看战役采证回执状态','状态来自同构建且独立签名的采证，而不是单关验收。',[PROJ,QA_RUN]),
+    mut('campaign.create','锁定整个战役的浏览器采证','绑定已签名多关制品和每关原始种子。',[PROJ,VER,BUILD,ARTIFACT],[...manage,...reviewers],gate('autoqa')),
+    mut('campaign.retry','重采同一签名战役','只处理已认证的采集设备故障；最多三次，不允许换种子或重跑质量失败。',[PROJ,QA_RUN],[...manage,...reviewers],gate('autoqa')),
+    mut('campaign.submit','提交独立战役回执','仅接收原始签名采证。新版本不得沿用单关证据或旧批准。',[PROJ,QA_RUN,JSONFILE('receipt','签名战役回执 JSON（最多 8 MiB）',8*1024*1024)],[...manage,...reviewers,'worker'],gate('autoqa')),
     query('autoqa.list','查看签名采证作业','按项目查询采证及历史结果。',[PROJ]),
     query('autoqa.get','查看指定作业状态','查看实际作业所绑定的版本、构建和技术结论。',[PROJ,QA_RUN]),
     query('autoqa.rework','查看技术整改项','读取同包签名采证的整改原因；不能提交替代通过声明。',[PROJ,QA_RUN]),
